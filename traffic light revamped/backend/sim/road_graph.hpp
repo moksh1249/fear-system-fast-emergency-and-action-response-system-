@@ -145,7 +145,7 @@ static constexpr double SPAWN_CLEARANCE_M = 10.0;
 // dominated by floating-point noise, which used to misclassify u-turns as
 // "right" or "through" at random - a real bug, not just cosmetic, since
 // movement also drives the signal-timing lookup (see redlights.hpp's
-// getPairedColor) and, now, lane choice (see vehicles.hpp's
+// getPairedColor) and, now, lane choice (see TrafficModel's
 // steer() in traffic_model.hpp). U-turns happen at this map's divided roads, where the
 // two carriageways are separate ways that still share a join_group at the
 // crossing point.
