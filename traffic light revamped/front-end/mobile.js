@@ -475,7 +475,7 @@ function mobileDrawNearby() {
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
   for (const n of Mobile.nearby) {
-    const wp = liveSimVehicleWorldPos(n.v);
+    const wp = n.v;
     const sp = worldToScreen(wp.x, wp.y);
     if (sp.x < -40 || sp.x > cssW() + 40 || sp.y < -40 || sp.y > cssH() + 40) continue;
     const responding = !!n.v.em;
@@ -644,7 +644,7 @@ function mobileRenderNearby() {
     const status = n.v.em ? (n.v.ep === 2 ? "returning" : "responding") : "on patrol";
     list.append(el("button", {
       class: "mobile-nearby-row" + (n.v.em ? " responding" : ""), type: "button",
-      onclick: () => { Mobile.follow = false; mobileCenterOn(liveSimVehicleWorldPos(n.v), Math.max(State.view.scale, 1.5)); mobileRenderUI(); },
+      onclick: () => { Mobile.follow = false; mobileCenterOn(n.v, Math.max(State.view.scale, 1.5)); mobileRenderUI(); },
     },
       el("span", { class: "mobile-nearby-icon" }, MOBILE_EMERGENCY_ICON[n.v.ty] || "🚨"),
       el("span", { class: "mobile-nearby-text" },

@@ -111,7 +111,8 @@ def ensure_sim_engine_binary():
     real-time pacing precision - see TimerResolutionGuard there)."""
     if not os.path.exists(SIM_SRC):
         return False
-    if os.path.exists(SIM_EXE) and os.path.getmtime(SIM_EXE) >= os.path.getmtime(SIM_SRC):
+    sources = [os.path.join(SIM_DIR, f) for f in os.listdir(SIM_DIR) if f.endswith((".cpp", ".hpp"))]
+    if os.path.exists(SIM_EXE) and os.path.getmtime(SIM_EXE) >= max(map(os.path.getmtime, sources)):
         return True
 
     gxx = shutil.which("g++")
@@ -180,8 +181,6 @@ def start_sim_engine(opts):
         argv += ["--ramp-seconds", str(float(opts["rampSeconds"]))]
     if opts.get("speed"):
         argv += ["--speed", str(float(opts["speed"]))]
-    if opts.get("advancedLaneAI"):
-        argv += ["--advanced-lane-ai"]
     if opts.get("signalMode") in ("default", "emergency", "density"):
         argv += ["--signal-mode", opts["signalMode"]]
     # Which vehicles the engine puts on the road - see sim_engine.cpp's SimMode.

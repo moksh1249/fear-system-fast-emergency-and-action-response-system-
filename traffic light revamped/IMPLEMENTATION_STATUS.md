@@ -7,13 +7,79 @@ delivery with a checkpoint after each phase, flow-channel fidelity (not
 per-lane microscopic), real vehicle hitboxes, auto-detected hospitals/fire
 stations/police stations as ambulance/firetruck/police depots (Session 4).
 
-Last updated: 2026-09-22 (session 6 - see "Session 4"/"Session 5" notes
+Last updated: 2026-12-18 (session 7 - the driver and road model, see below;
+before that session 6 - see "Session 4"/"Session 5" notes
 throughout for what changed against the "done this session" state above
 each note; session 6 added the area-classification layer, which is a map
 editor/viewer feature rather than a simulation-engine phase - see "Area
 classification" at the end of Done).
 
 ## Done
+
+### Driver and road model (session 7) - `backend/sim/traffic_model.hpp`
+
+**Drivers.** Every vehicle gets its own driver (`DriverProfile` in
+`vehicles.hpp`), fixed by its trip, type and the driver's age: aggressiveness,
+calmness, preferred speed, reaction time, and how far and how wide they see. On
+top of that comes frustration, which builds while they are held up and fades
+while they move. These set speed, following distance, the gaps they accept,
+how readily they overtake, and whether they carry on through a yellow they
+could have stopped for. Nobody enters a junction on red.
+
+**On the road.**
+- Following is the Intelligent Driver Model [1], tuned per driver.
+- Position across the road is continuous (the idea of SUMO's sublane model [2]).
+  Cars, buses and trucks aim for lane centres; two-wheelers ride wherever they
+  fit and filter to the front of a queue, as in mixed Indian traffic [3][4].
+- A move sideways must gain speed and pass MOBIL's safety rule [5]: nobody
+  behind is made to brake harder than the driver finds acceptable.
+- On two-way residential, service, living-street and unclassified roads the
+  centre line is paint (drawn dotted). Drivers may cross it to overtake if the
+  oncoming side is clear for long enough. Bigger roads have a median.
+- Drivers pull left for a responding emergency vehicle.
+
+**At junctions.** Each vehicle follows its own curved path. It enters only if
+that path is clear of everybody crossing or committed to cross, in space and
+time, and there is room on the far side. How many fit at once follows from the
+geometry. Drivers wedged against each other for a while accept less and less
+clearance and inch past, which is what dissolves a standoff.
+
+**Road processing (`road_graph.hpp`).** Roads keep their real number of lanes
+(it was capped at 2). Lanes run on through bends and road joints, where every
+vertex used to send vehicles back to the kerb lane. Routes no longer cross one
+junction in two hops, which left vehicles waiting in the middle for a light
+they had already passed.
+
+**Results**, 30 simulated minutes of `maps/vehicles.json`, headless. "Stuck" is
+stationary for over 5 s when the run ends, including at red lights:
+
+| Vehicles | Signals | Trips finished, before -> now | km/h | Stuck at end |
+|---|---|---|---|---|
+| 150 | fixed | 505 -> 670 | 15.8 -> 34.0 | 90 -> 17 |
+| 150 | auto | 828 -> 829 | 26.1 -> 39.8 | 66 -> 0 |
+| 300 | fixed | 921 -> 1338 | 13.2 -> 31.9 | 195 -> 45 |
+| 300 | auto | 1354 -> 1623 | 30.8 -> 39.0 | 105 -> 0 |
+| 600 | fixed | 1092 -> 2513 | 5.8 -> 29.1 | 484 -> 89 |
+| 600 | auto | 1310 -> 3064 | 8.5 -> 36.8 | 456 -> 1 |
+| 1200 | fixed | 1090 -> 4318 | 2.3 -> 27.9 | 1066 -> 220 |
+| 1200 | auto | 890 -> 4985 | 1.6 -> 31.6 | 1039 -> 164 |
+
+The headless stats also print `redEntries` (0 in all eight runs) and `overlaps`
+(pairs of bodies touching at that moment: 0 up to 300 vehicles, 1 at 600, up to
+8 at 1200).
+
+**Limits.** The driver parameters come from the literature's ranges, not from
+measurements on these roads, so treat the figures as a comparison between
+versions, not a forecast. With fixed timings a few approaches get one short
+green every four minutes or so, and a vehicle there can wait through several if
+the exit is full. Overtaking drivers do not yet allow for bends hiding what is
+coming.
+
+[1] https://arxiv.org/abs/cond-mat/0002177
+[2] https://sumo.dlr.de/docs/Simulation/SublaneModel.html
+[3] https://link.springer.com/article/10.1007/s40534-017-0130-1
+[4] https://publikationen.bibliothek.kit.edu/1000046857/174143981
+[5] https://arxiv.org/pdf/2011.04816
 
 ### Phase 1 — Vehicle trip generator (`backend/generate_vehicles.py`)
 - Samples routable start/end node pairs from the largest connected component
@@ -31,39 +97,13 @@ classification" at the end of Done).
 
 ### Phase 2 — Core C++ engine (`backend/sim/sim_engine.cpp`), headless
 - One CH-router query per vehicle at spawn (never recomputed mid-trip).
-- IDM (Intelligent Driver Model) car-following, tuned "selfish" (tighter
-  headway/gap, higher accel) so vehicles don't wait unless they have to.
 - Default fixed-time signal mode, ported directly from `front-end/redlight.js`
   (plain phases, paired-4-way, intersection turn-taking groups).
 - Real per-vehicle hitboxes (length/width) and per-vehicle acceleration fed
   from `generate_vehicles.py`, not fixed type constants.
-- Discrete 2-lane-per-direction model (`lanesPerDirection` derived correctly
-  from OSM `lanes` being a *total across both directions*, not per-direction
-  — a real bug caught and fixed mid-project).
-- Left-hand-traffic geometry throughout (carriageway offset, lane offset,
-  turn classification into through/right/u-turn).
-- Discretionary lane-changing/overtaking with gap acceptance, plus a
-  toggleable "vision + mini-pathfinding" advanced mode (50 m lookahead,
-  cost-based lane scoring) vs. a cheap default nearest-neighbor heuristic.
-  **Session 2:** the underlying lane-commitment logic (`desiredLaneForStep`)
-  used to only peek one route step ahead, so a turning vehicle only
-  discovered it needed the crossing lane once already on the final, short
-  pulled-back stub right at the junction, forcing a last-second squeeze. It
-  now looks ahead through every consecutive chain-edge step of the same
-  approach to find the junction that ends it, so it commits to the correct
-  lane from the start of the approach; a non-turning vehicle is still free
-  to use either lane. This was the main cause of traffic looking
-  artificially single-file near junctions instead of using both lanes.
-- Curved (quadratic Bezier) turning through junctions instead of instant
-  heading snaps, with a proper turn radius.
-- Unsignalized-junction priority arbitration with impatience-based rank
-  escalation (prevents starvation), and — most recently — genuine
-  multi-vehicle concurrent discharge when movements are geometrically
-  non-conflicting (same-approach different lane; opposite approaches both
-  going straight/left, **or, since Session 2, opposite approaches both
-  turning "right" - this map's crossing turn - since a real dual-protected-
-  turn phase doesn't have the two arcs cross each other either**), instead
-  of a global one-at-a-time mutex.
+- Car following, lanes, overtaking and junction sharing: replaced in session 7,
+  see "Driver and road model".
+- Left-hand traffic throughout.
 - Stop-line setback so vehicles hold *before* the visual intersection
   footprint, not inside it.
 - Spawn-time collision avoidance via a two-pass retry queue (no overlap, no
@@ -690,28 +730,6 @@ function they call and every element id they look up.
 
 ## Known simplifications worth keeping in mind
 
-- Junction conflict-compatibility (Phase 2's multi-vehicle discharge fix,
-  reused by Phase 4) is a deliberately conservative flow-channel
-  approximation: same-approach-different-lane, opposite-approaches-both-
-  through, and opposite-approaches-both-turning-"right" onto DIFFERENT ways
-  are treated as safe to run concurrently; everything else still serializes
-  one at a time. This is *not* full conflict-point geometry.
-  **Real bug caught and fixed later in Session 2:** the first cut of the
-  "both turning right" rule (added earlier the same session) allowed it
-  whenever the two approaches were roughly opposite, with no check on where
-  each turn actually went - safe at a clean symmetric 4-way, but this map's
-  own busiest signalized junction has **8 connected roads**, and a user
-  visually caught two such approaches' right turns converging instead of
-  diverging (plus, separately, ordinary vehicles visually passing through a
-  bus at the same junction - almost certainly the same root cause: real
-  conflicting movements marked simultaneously green). A follow-up attempt to
-  fix this with a general arrival/departure "chord crossing" geometric test
-  was itself hand-verified against the standard textbook conflict case
-  (a crossing turn vs. opposite through traffic) and found to give the WRONG
-  answer there too - it's now recorded in the code as a "don't redo this"
-  note. The rule that shipped requires the two right turns' DESTINATION ways
-  to differ, which is what actually prevents the convergence case while
-  keeping the plain-4-way case working exactly as before.
 - Density mode's "red dot" weight (Session 2) is still a flow-channel
   approximation, not a distance-weighted/time-averaged queue model from
   traffic engineering literature - it's count-of-waiting-vehicles plus

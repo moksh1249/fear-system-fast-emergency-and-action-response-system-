@@ -4,7 +4,7 @@
 // (backend/sim/sim_engine.cpp) - the map/graph data BOTH vehicles.hpp
 // (routing/physics) and sim_engine.cpp's own main loop (junction
 // arbitration) read, built once at startup and never mutated except for
-// each JunctionInfo's own tiny inFlight arbitration log. Deliberately
+// each JunctionInfo's own density-signal state. Deliberately
 // depends on redlights.hpp only for the static SignalConfig/
 // RedlightGroupConfig types (a junction's own configuration is map data);
 // it does NOT depend on vehicles.hpp - nothing here knows a Vehicle or
@@ -109,7 +109,6 @@ static int highwayPriorityRank(const std::string& hw) {
 
 static constexpr double TURN_SPEED_MPS = 15.0 / 3.6;         // matches ch_preprocess.cpp's TURN_SPEED_KMH
 static constexpr double DEFAULT_LANE_WIDTH_M = 3.2;           // matches front-end/settings.js's Config.defaultLaneWidth - a way's own tags.lane_width (see buildRoadGraph) overrides this exactly as map-core.js's wayPhysicalWidth does
-static constexpr double MIN_DISCHARGE_GAP_SEC = 1.2;          // minimum headway between successive discharges at an unsignalized junction - shortened along with the rest of the "selfish driver" tuning, see vehicles.hpp's profileFor
 // A vehicle's effective priority at an unsignalized junction climbs the
 // longer it's waited (see sim_engine.cpp's main loop step 3), so a low-class
 // approach isn't starved forever behind a busier cross-street - a real,
@@ -118,15 +117,10 @@ static constexpr double MIN_DISCHARGE_GAP_SEC = 1.2;          // minimum headway
 // junction that still backs up even with drivers this willing to push in is
 // a genuine candidate, not an artifact of overly-polite simulated drivers.
 static constexpr double IMPATIENCE_SEC = 6.0;
-// How far before a chain edge's end (the pulled-back junction node - see
-// this file's header) a blocked vehicle actually stops, so it doesn't sit
-// rendered/logically inside the visual intersection footprint (map-core.js
-// draws its own junction clearance ring starting at JUNCTION_SETBACK_M=1.5m
-// back from that same node, growing further for wide/crowded junctions -
-// this is a fixed approximation of that rather than a full port of its
-// crowding-growth algorithm, which is a purely cosmetic computation not
-// worth duplicating in the physics engine).
-static constexpr double STOP_LINE_SETBACK_M = 2.0;
+// Shortest distance between a stop line and the junction node it guards. Wide
+// crossings push it further back - see buildLaneGeometry's stopSetbackM.
+static constexpr double STOP_LINE_SETBACK_M = 1.5;
+static constexpr double STOP_LINE_MAX_SETBACK_M = 12.0;
 // Minimum clearance a route's first edge/lane must have near position 0
 // before a new trip is allowed to spawn onto it - see vehicles.hpp/
 // sim_engine.cpp's spawn step. Sized to comfortably clear even a long
@@ -152,7 +146,7 @@ static constexpr double SPAWN_CLEARANCE_M = 10.0;
 // "right" or "through" at random - a real bug, not just cosmetic, since
 // movement also drives the signal-timing lookup (see redlights.hpp's
 // getPairedColor) and, now, lane choice (see vehicles.hpp's
-// desiredLaneForStep). U-turns happen at this map's divided roads, where the
+// steer() in traffic_model.hpp). U-turns happen at this map's divided roads, where the
 // two carriageways are separate ways that still share a join_group at the
 // crossing point.
 static std::string classifyMovement(double arrDirX, double arrDirY, double depDirX, double depDirY) {
@@ -186,7 +180,7 @@ struct ChainEdge {
     double lengthM;
     double freeFlowSpeedMps;
     int lanes;              // raw tags.lanes - total across BOTH directions on a two-way road (matches map-core.js's wayPhysicalWidth convention), or this direction's own count on a one-way road
-    int lanesPerDirection;  // lanes actually usable going THIS way - see simLaneCount/buildRoadGraph
+    int lanesPerDirection;  // lanes actually usable going THIS way - see buildRoadGraph
     double laneWidthM;
     // Offset from the way's own node-chain (its geometric centreline) to the
     // centre of THIS direction's carriageway, toward the LEFT of travel
@@ -195,6 +189,17 @@ struct ChainEdge {
     // See buildRoadGraph's own comment for why this exists.
     double carriagewayCenterOffsetM;
     int highwayRank;
+    // May a driver cross to the oncoming side to overtake here? True on minor
+    // two-way roads, where the centre line is paint and not a median. The map
+    // view draws the line dotted there (map-core.js's centreLineCrossable) -
+    // keep the two rules in step.
+    bool crossable = false;
+    // Filled by buildLaneGeometry():
+    int prevChain = -1, nextChain = -1; // neighbouring edges of the same way, same direction
+    int reverse = -1;                   // same segment, opposite direction (two-way roads)
+    double dirX = 1, dirY = 0;          // unit direction of travel
+    double nfx = 0, nfy = 1, ntx = 0, nty = 1; // left normals at the two ends, blended over bends
+    double endSpeedMps = 1e9;           // speed the bend at the far end allows
 };
 
 struct JunctionEdge {
@@ -209,25 +214,13 @@ struct JunctionEdge {
     // Unit tangent direction the vehicle is already travelling in on
     // arrival (same as the departing-way direction used by
     // classifyMovement) and the one it needs to be travelling in on
-    // departure - used only for sim_engine.cpp's buildStateJson curved-turn
-    // rendering (see its own comment), not by any physics/routing here.
+    // departure - these shape the real curved path (see buildPath).
     double arrDirX = 0, arrDirY = 0, depDirX = 0, depDirY = 0;
+    double turnRad = 0;              // signed turn angle, + = left
+    int inEdge = -1, outEdge = -1;   // chain edges the movement arrives on / leaves by
 };
 
 struct OutEdgeRef { bool isJunction; int index; };
-
-// One unsignalized-junction crossing currently "in flight" - tracked per
-// junction instead of a single busyUntil scalar so genuinely non-conflicting
-// movements (see movementsCompatible below) can occupy the same junction at
-// once. This is the "width of the intersection should let more than one
-// vehicle through" fix: a wide/multi-arm junction naturally ends up with
-// several of these active simultaneously, a narrow single-lane T-junction
-// still only ever has one (nothing to run it alongside).
-struct JctFlight {
-    double freeAt;
-    std::string fromWayId, movement, toWayId;
-    double arrDirX, arrDirY;
-};
 
 struct JunctionInfo {
     std::string joinGroupId;
@@ -239,15 +232,6 @@ struct JunctionInfo {
     // (movementSpeedFactor scales it down per turn sharpness). Defaults to
     // the old flat constant if no approach way was found.
     double approachSpeedMps = TURN_SPEED_MPS;
-    // Runtime arbitration state (unsignalized junctions only) - see
-    // sim_engine.cpp's main loop step 3: any number of vehicles may be in
-    // flight at once as long as every pair is geometrically compatible
-    // (same-approach different lane, or opposite approaches both going
-    // straight/left), each gated by its own MIN_DISCHARGE_GAP_SEC headway.
-    // Genuinely conflicting movements (crossing approaches, or anything
-    // crossing oncoming traffic) still serialize - flow-channel fidelity,
-    // not full conflict-point geometry.
-    std::vector<JctFlight> inFlight;
     // Density ("Auto") signal state - one approach green at a time: the
     // approach being served, since when, and an approach waiting for the
     // junction to clear before it takes over (see sim_engine.cpp's main loop).
@@ -255,12 +239,7 @@ struct JunctionInfo {
     double densitySince = -1.0;
     std::string densityPending;
     // This junction's own JunctionEdges, by index into rg.junctionEdges -
-    // populated in buildRoadGraph alongside the existing junction-edge push
-    // loop. Lets sim_engine.cpp's vision-based admission fallback (see its
-    // own header comment) find this junction's REAL live occupants in O(1)
-    // via the main loop's `groups` map instead of scanning every
-    // JunctionEdge in the whole map - real ground-truth positions, not a
-    // predicted freeAt timer.
+    // filled in buildRoadGraph.
     std::vector<int> edgeIndices;
 };
 
@@ -283,6 +262,9 @@ struct RoadGraph {
     // to live congestion instead of the same static weights the one-time CH
     // query already used.
     std::vector<float> chainEdgeLiveSpeed;
+    // Per node: how far before it an arriving vehicle must stop so that it
+    // stays clear of the roads crossing in front (see buildLaneGeometry).
+    std::vector<double> stopSetbackM;
 
     // map_data.json's own meta.origin - the equirectangular projection anchor
     // osm_to_json.py's project() used to turn every node's real lat/lon into
@@ -312,13 +294,73 @@ static void latLonToXY(const RoadGraph& rg, double lat, double lon, double& outX
 }
 
 
-// At most 2 SIMULATED lanes per direction regardless of ce.lanesPerDirection
-// (see vehicles.hpp's desiredLaneForStep) - a flat cap so a road tagged with
-// an unusually high lane count doesn't add a third lane's worth of
-// complexity; in practice almost every two-way road in this map has
-// lanesPerDirection==1 (see buildRoadGraph - lanes is a TOTAL across both
-// directions), so this mostly matters for one-way roads tagged lanes>=2.
-static int simLaneCount(const ChainEdge& ce) { return std::min(2, std::max(1, ce.lanesPerDirection)); }
+// Roads whose centre line is only paint: an ordinary driver may cross it to
+// overtake when the oncoming side is clear. Anything bigger has a real median.
+static bool isMinorRoad(const std::string& hw) {
+    return hw == "residential" || hw == "service" || hw == "living_street" || hw == "unclassified";
+}
+
+// Second pass over the finished graph: links each edge to its neighbours and
+// works out everything the lane model needs but map_data.json does not state -
+// smooth lane lines around bends, bend speeds, turn angles and stop lines.
+static void buildLaneGeometry(RoadGraph& rg) {
+    const size_t nNodes = rg.nodeId.size();
+    std::vector<std::vector<int>> out(nNodes), in(nNodes);
+    for (size_t i = 0; i < rg.chainEdges.size(); ++i) {
+        ChainEdge& e = rg.chainEdges[i];
+        double dx = rg.nodeX[e.to] - rg.nodeX[e.from], dy = rg.nodeY[e.to] - rg.nodeY[e.from];
+        double len = std::max(1e-6, std::hypot(dx, dy));
+        e.dirX = dx / len; e.dirY = dy / len;
+        e.nfx = e.ntx = -e.dirY; e.nfy = e.nty = e.dirX;
+        out[e.from].push_back((int)i); in[e.to].push_back((int)i);
+    }
+    for (size_t i = 0; i < rg.chainEdges.size(); ++i) {
+        ChainEdge& e = rg.chainEdges[i];
+        for (int o : out[e.to]) {
+            const ChainEdge& f = rg.chainEdges[o];
+            if (f.to == e.from && f.wayId == e.wayId) e.reverse = o;
+            else if (f.wayId == e.wayId && e.nextChain < 0) e.nextChain = o;
+        }
+        if (e.nextChain >= 0) rg.chainEdges[e.nextChain].prevChain = (int)i;
+    }
+    for (auto& e : rg.chainEdges) {
+        if (e.nextChain < 0) continue;
+        ChainEdge& f = rg.chainEdges[e.nextChain];
+        double dot = e.dirX * f.dirX + e.dirY * f.dirY, cross = e.dirX * f.dirY - e.dirY * f.dirX;
+        double turn = std::fabs(std::atan2(cross, dot));
+        if (dot > -0.5) { // same averaged normal map-core.js's offsetPolyline draws the lane lines with
+            double sx = -e.dirY - f.dirY, sy = e.dirX + f.dirX, sl = std::max(1e-6, std::hypot(sx, sy));
+            e.ntx = f.nfx = sx / sl; e.nty = f.nfy = sy / sl;
+        }
+        if (turn > 0.3) {
+            double radius = std::min(12.0, 0.5 * (e.lengthM + f.lengthM)) / turn;
+            e.endSpeedMps = std::max(2.5, std::sqrt(2.6 * radius));
+        }
+    }
+
+    rg.stopSetbackM.assign(nNodes, 0.0);
+    for (auto& je : rg.junctionEdges) {
+        je.turnRad = std::atan2(je.arrDirX * je.depDirY - je.arrDirY * je.depDirX, je.arrDirX * je.depDirX + je.arrDirY * je.depDirY);
+        for (int i : in[je.from]) if (je.inEdge < 0 || rg.chainEdges[i].wayId == je.fromWayId) je.inEdge = i;
+        for (int o : out[je.to]) if (je.outEdge < 0 || rg.chainEdges[o].wayId == je.toWayId) je.outEdge = o;
+        if (je.inEdge < 0) continue;
+        // The stop line must clear the near side of every road crossing this one.
+        double sinA = std::fabs(std::sin(je.turnRad));
+        double back = STOP_LINE_SETBACK_M;
+        int other = je.outEdge;
+        if (other < 0) for (int i : in[je.to]) other = i; // an incoming-only arm still crosses in front of us
+        if (other >= 0 && sinA > 0.5) {
+            const ChainEdge& oe = rg.chainEdges[other];
+            double dx = rg.nodeX[je.to] - rg.nodeX[je.from], dy = rg.nodeY[je.to] - rg.nodeY[je.from];
+            double ahead = dx * je.arrDirX + dy * je.arrDirY;
+            back = std::max(back, 0.5 * oe.lanes * oe.laneWidthM / sinA - ahead + 0.8);
+        }
+        double avail = 0; // never swallow a short road whole
+        for (int i = je.inEdge, guard = 0; i >= 0 && guard < 50; i = rg.chainEdges[i].prevChain, ++guard) avail += rg.chainEdges[i].lengthM;
+        back = std::min({back, STOP_LINE_MAX_SETBACK_M, avail * 0.4});
+        rg.stopSetbackM[je.from] = std::max(rg.stopSetbackM[je.from], back);
+    }
+}
 
 static RoadGraph buildRoadGraph(const JsonValue& root) {
     RoadGraph rg;
@@ -414,8 +456,18 @@ static RoadGraph buildRoadGraph(const JsonValue& root) {
         // direction would render straddling that centreline/divider -
         // exactly the "cars sit on top of the divider" bug this fixes.
         bool twoWay = forward && backward;
-        int lanesPerDirection = twoWay ? std::max(1, lanes / 2) : lanes;
-        double carriagewayCenterOffsetM = twoWay ? (lanes * laneWidthM) / 4.0 : 0.0;
+        bool crossable = twoWay && isMinorRoad(highway);
+        // Lanes each way. An odd count gives the spare lane to the way's own
+        // direction; a one-lane two-way street is shared by both.
+        int lanesFwd = twoWay ? std::max(1, (lanes + 1) / 2) : lanes;
+        int lanesBwd = twoWay ? std::max(1, lanes / 2) : lanes;
+        // On a one-lane two-way street drivers meeting each other use the
+        // shoulders, so each side sits a little outside the painted lane.
+        auto sideOffset = [&](int n) {
+            if (!twoWay) return 0.0;
+            if (lanes == 1) return std::max(laneWidthM / 4.0, 1.1);
+            return lanes * laneWidthM / 2.0 - n * laneWidthM / 2.0;
+        };
 
         std::vector<int> chain;
         chain.reserve(nodesArr->arrVal.size());
@@ -429,12 +481,12 @@ static RoadGraph buildRoadGraph(const JsonValue& root) {
         for (size_t k = 0; k + 1 < chain.size(); ++k) {
             double d = dist2d(rg.nodeX[chain[k]], rg.nodeY[chain[k]], rg.nodeX[chain[k + 1]], rg.nodeY[chain[k + 1]]);
             if (forward) {
-                rg.chainEdges.push_back({chain[k], chain[k + 1], wayId, d, speedMps, lanes, lanesPerDirection, laneWidthM, carriagewayCenterOffsetM, rank});
+                rg.chainEdges.push_back({chain[k], chain[k + 1], wayId, d, speedMps, lanes, lanesFwd, laneWidthM, sideOffset(lanesFwd), rank, crossable});
                 rg.outAdj[chain[k]].push_back({false, (int)rg.chainEdges.size() - 1});
                 chainEdgeCount++;
             }
             if (backward) {
-                rg.chainEdges.push_back({chain[k + 1], chain[k], wayId, d, speedMps, lanes, lanesPerDirection, laneWidthM, carriagewayCenterOffsetM, rank});
+                rg.chainEdges.push_back({chain[k + 1], chain[k], wayId, d, speedMps, lanes, lanesBwd, laneWidthM, sideOffset(lanesBwd), rank, crossable});
                 rg.outAdj[chain[k + 1]].push_back({false, (int)rg.chainEdges.size() - 1});
                 chainEdgeCount++;
             }
@@ -546,6 +598,8 @@ static RoadGraph buildRoadGraph(const JsonValue& root) {
         }
     }
 
+    buildLaneGeometry(rg);
+
     // Live congestion tracking starts at each edge's own free-flow speed
     // (i.e. "no congestion observed yet") - see RoadGraph::chainEdgeLiveSpeed's
     // own comment for who updates this per tick and who reads it.
@@ -559,41 +613,58 @@ static RoadGraph buildRoadGraph(const JsonValue& root) {
     return rg;
 }
 
-// A JunctionEdge connects two DIFFERENT approach nodes with a straight line
-// (geometrically correct for routing/distance), which a real vehicle instead
-// sweeps through as a curve - this bends the point at parameter t in [0,1]
-// into a quadratic Bezier whose tangents match the real arrival/departure
-// directions (je.arrDir/depDir, from classifyMovement's own geometry), with
-// the control point at wherever those two tangent lines actually cross.
-// Extracted here (rather than living only in sim_engine.cpp's buildStateJson,
-// which needs it for rendering) so the vision-based junction-admission check
-// can query the SAME real curved path real vehicles are drawn following,
-// instead of a second, potentially-drifting copy of this math. A "through"
-// movement's arrival/departure directions are nearly identical, so that
-// crossing point is degenerate/far away - caught by the determinant/sanity
-// checks below, which simply fall back to the straight line (correct -
-// there's no visible turn to smooth there anyway).
-struct JunctionCurvePoint { double x, y, headingRad; };
-static JunctionCurvePoint junctionEdgeCurvePoint(const JunctionEdge& je, double fx, double fy, double tx, double ty,
-                                                  double lengthM, double t) {
-    double x = fx + (tx - fx) * t, y = fy + (ty - fy) * t;
-    double heading = std::atan2(ty - fy, tx - fx);
-    double dx = tx - fx, dy = ty - fy;
-    double det = je.arrDirX * je.depDirY - je.arrDirY * je.depDirX;
-    if (std::fabs(det) > 1e-6) {
-        double s = (dx * je.depDirY - dy * je.depDirX) / det;
-        double maxS = std::max(1.0, lengthM * 3.0);
-        if (s > 0.05 && s < maxS) {
-            double p1x = fx + je.arrDirX * s, p1y = fy + je.arrDirY * s;
-            double omt = 1.0 - t;
-            x = omt * omt * fx + 2 * omt * t * p1x + t * t * tx;
-            y = omt * omt * fy + 2 * omt * t * p1y + t * t * ty;
-            double tanX = 2 * omt * (p1x - fx) + 2 * t * (tx - p1x);
-            double tanY = 2 * omt * (p1y - fy) + 2 * t * (ty - p1y);
-            if (std::hypot(tanX, tanY) > 1e-6) heading = std::atan2(tanY, tanX);
-        }
+// ---------------------------------------------------------------------------
+// Positions on the road. A vehicle is located by how far along an edge it is
+// and by its lateral offset `lat` from the centre of its own carriageway
+// (metres, + = left of travel). Continuous offsets, rather than lane numbers,
+// are what let vehicles sit side by side, drift across and use gaps.
+// ---------------------------------------------------------------------------
+struct Pose { double x, y, hx, hy; };
+
+// s may run past either end; the edge is then extended in a straight line.
+static Pose chainPose(const RoadGraph& rg, const ChainEdge& e, double s, double lat) {
+    double t = e.lengthM > 1e-6 ? std::max(0.0, std::min(1.0, s / e.lengthM)) : 0.0;
+    double nx = e.nfx + (e.ntx - e.nfx) * t, ny = e.nfy + (e.nty - e.nfy) * t;
+    double off = e.carriagewayCenterOffsetM + lat;
+    return {rg.nodeX[e.from] + e.dirX * s + nx * off, rg.nodeY[e.from] + e.dirY * s + ny * off, e.dirX, e.dirY};
+}
+
+// The curve one vehicle actually drives through a junction, from its own
+// position across the approach to its own position across the exit. Two
+// vehicles turning side by side therefore get two different paths.
+struct JPath {
+    static constexpr int N = 13;
+    double x[N] = {}, y[N] = {}, s[N] = {};
+    double len = 0.5;
+    Pose at(double d) const {
+        int i = 0;
+        while (i < N - 2 && s[i + 1] < d) ++i;
+        double seg = std::max(1e-6, s[i + 1] - s[i]), hx = (x[i + 1] - x[i]) / seg, hy = (y[i + 1] - y[i]) / seg;
+        return {x[i] + hx * (d - s[i]), y[i] + hy * (d - s[i]), hx, hy};
     }
-    return {x, y, heading};
+};
+
+static JPath buildPath(const RoadGraph& rg, const JunctionEdge& je, double latIn, double latOut) {
+    double ci = je.inEdge >= 0 ? rg.chainEdges[je.inEdge].carriagewayCenterOffsetM : 0.0;
+    double co = je.outEdge >= 0 ? rg.chainEdges[je.outEdge].carriagewayCenterOffsetM : 0.0;
+    double ax = rg.nodeX[je.from] - je.arrDirY * (ci + latIn), ay = rg.nodeY[je.from] + je.arrDirX * (ci + latIn);
+    double bx = rg.nodeX[je.to] - je.depDirY * (co + latOut), by = rg.nodeY[je.to] + je.depDirX * (co + latOut);
+    double d = std::hypot(bx - ax, by - ay);
+    // Handle length that makes a cubic Bezier approximate the right arc:
+    // 0.39 of the chord for a quarter turn, 0.67 for a half turn.
+    double k = d * (0.33 + 0.34 * std::min(1.0, std::fabs(je.turnRad) / 3.1416) * std::min(1.0, std::fabs(je.turnRad) / 3.1416));
+    if (std::fabs(je.turnRad) > 2.3) k = std::max(k, 2.0);
+    double p1x = ax + je.arrDirX * k, p1y = ay + je.arrDirY * k, p2x = bx - je.depDirX * k, p2y = by - je.depDirY * k;
+    JPath p;
+    for (int i = 0; i < JPath::N; ++i) {
+        double t = (double)i / (JPath::N - 1), m = 1 - t;
+        double a = m * m * m, b = 3 * m * m * t, c = 3 * m * t * t, e = t * t * t;
+        p.x[i] = a * ax + b * p1x + c * p2x + e * bx;
+        p.y[i] = a * ay + b * p1y + c * p2y + e * by;
+        p.s[i] = i ? p.s[i - 1] + std::max(1e-4, std::hypot(p.x[i] - p.x[i - 1], p.y[i] - p.y[i - 1])) : 0.0;
+    }
+    p.len = p.s[JPath::N - 1];
+    return p;
 }
 
 static void parseRedlightGroups(const JsonValue& root, RoadGraph& rg) {
@@ -611,57 +682,3 @@ static void parseRedlightGroups(const JsonValue& root, RoadGraph& rg) {
     }
 }
 
-// Whether two unsignalized-junction (or, under EmergencyOnly/Density mode, a
-// signalized junction's own arbitration - see redlights.hpp's SignalMode)
-// candidate movements can occupy the junction at the same time - see
-// sim_engine.cpp's main loop step 3 for the full reasoning. Hoisted to a
-// free function so sim_engine.cpp's buildStateJson can reuse the exact same
-// rule to report live lamp colors under those two modes, rather than
-// keeping a second copy in sync by hand.
-//
-// NOTE (kept as history so this mistake doesn't get re-made): an earlier
-// version of this function replaced the rules below with a general
-// arrival/departure "chord crossing" geometric test, meant to handle
-// irregular junction shapes better than a fixed 4-way assumption. It was
-// wrong - hand-verifying it against the single most important conflict case
-// (an approach's protected right/crossing turn against the OPPOSITE
-// approach's through traffic, the textbook reason protected-turn phases
-// exist at all) showed it incorrectly called that pairing safe. A chord
-// between two arm positions is not a faithful model of a real curved
-// turning path, and this is exactly the kind of function where "elegant but
-// unverified" is worse than "conservative and standard" - so this reverts
-// to the established traffic-engineering rule set below, which every case
-// was hand-checked against instead of just one.
-//   - Same approach, different lane: always compatible (the established
-//     assumption that a right/u-turning vehicle peels away from its own
-//     approach's through lane before their paths would otherwise meet).
-//   - Opposite approaches (arrival directions within ~135-180deg of each
-//     other) both going "through" (straight, or this map's left-hand-
-//     traffic non-crossing turn - see classifyMovement): their paths run
-//     parallel down the middle of the junction and never cross, and by
-//     definition arrive at DIFFERENT (opposite) exit arms.
-//   - Opposite approaches BOTH turning "right" (the crossing turn in this
-//     left-hand-traffic map) AND departing onto DIFFERENT ways: at a clean
-//     4-way cross this is automatically true and each arcs to the far side
-//     away from the other, like a real dual-protected-turn phase; the
-//     explicit different-destination check is what keeps this safe at an
-//     irregular/5+-arm junction too, where two "opposite-ish" approaches
-//     turning the same way could otherwise converge onto the same arm - a
-//     real collision risk caught by inspection in this map's own busiest
-//     signalized junction, which has more physical arms than a plain cross.
-//   - Anything else - u-turns, or ANY mix of "through" and "right" across
-//     different approaches (opposite or not) - always serializes. A
-//     crossing turn from one approach always conflicts with through traffic
-//     from the opposite approach; that's the textbook justification for a
-//     protected right/left-turn phase existing in the first place.
-static bool movementsCompatible(const std::string& fromA, const std::string& moveA, double axA, double ayA,
-                                 const std::string& toWayA, const std::string& fromB, const std::string& moveB,
-                                 double axB, double ayB, const std::string& toWayB) {
-    if (fromA == fromB) return true;
-    if (moveA != moveB) return false;
-    double dot = axA * axB + ayA * ayB;
-    if (dot >= -0.7) return false;
-    if (moveA == "through") return true;
-    if (moveA == "right") return toWayA != toWayB;
-    return false; // uturn (or anything else) never compatible across approaches
-}

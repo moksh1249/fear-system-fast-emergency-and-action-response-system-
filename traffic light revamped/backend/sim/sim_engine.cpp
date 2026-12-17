@@ -23,20 +23,10 @@
 //     re-routes around traffic. The destination itself never changes.
 //   - Loads backend/generate_vehicles.py's trip manifest (vehicles.json) and
 //     spawns vehicles from it, ramping up to a target concurrent count.
-//   - Runs a fixed-timestep (20 Hz) car-following simulation: IDM
-//     (Intelligent Driver Model) acceleration/braking so no vehicle ever
-//     teleports to speed or stops instantly, a direct C++ port of
-//     front-end/redlight.js's fixed-time phase math for signalized
-//     junctions (the "default" mode), and a road-class-priority +
-//     first-come-first-served + minimum-discharge-gap arbitration for the
-//     much more common unsignalized junctions (2841 of this map's 2844
-//     junctions currently have no configured signal at all) - backstopped by
-//     a real position-and-timing vision-cone gap check (visionGapIsSafe)
-//     whenever that class-based arbitration alone would otherwise serialize
-//     two movements that, right now, don't actually come close to each
-//     other. See visionGapIsSafe's own comment for why this can only ever
-//     admit MORE concurrent crossings than the class-based rule alone, never
-//     fewer.
+//   - Runs a fixed-timestep (20 Hz) simulation in which every vehicle has its
+//     own driver - see traffic_model.hpp for how they see, follow, overtake,
+//     filter and share junctions, and vehicles.hpp's DriverProfile for who
+//     they are. Signals follow redlights.hpp.
 //   - Prints periodic stats to stdout/stderr and a final summary - no
 //     websocket, no frontend, by design (see the plan's phase breakdown).
 //
@@ -55,8 +45,10 @@
 //     peeks at any vehicle's planned route.
 //   - road_graph.hpp - the static map/graph model (RoadGraph, buildRoadGraph)
 //     both other modules read.
-//   - vehicles.hpp   - Vehicle/TripSpec, routing (resolveRoute), lane
-//     choice/changing, and the IDM car-following math.
+//   - vehicles.hpp   - Vehicle/TripSpec, the driver's character
+//     (DriverProfile) and routing (resolveRoute/liveWeightedRoute).
+//   - traffic_model.hpp - how drivers behave: perception, car following,
+//     lateral movement, overtaking and junctions.
 //   - sim_engine.cpp (this file) - the hand-rolled WebSocket server, JSON
 //     wire format, control-message handling, and the main loop that ties
 //     the three together tick by tick.
@@ -85,8 +77,10 @@
 #include <functional>
 #include <iomanip>
 #include <iostream>
+#include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -104,6 +98,7 @@
 #include "redlights.hpp"
 #include "road_graph.hpp"
 #include "vehicles.hpp"
+#include "traffic_model.hpp"
 
 using Clock = std::chrono::steady_clock;
 static double elapsedMs(Clock::time_point t0) {
@@ -463,19 +458,6 @@ static const char* simModeToString(SimMode m) {
 struct TypeStats { long long count = 0; double sumTripSec = 0; };
 struct EmergencyStats { long long count = 0; double sumResponseSec = 0, sumTransportSec = 0; };
 
-// One vehicle competing for entry into an unsignalized junction this tick
-// (one per approach-lane, i.e. per edge-group's front vehicle) - see the
-// main loop's step 3 for how these are built/ranked/released, and
-// visionGapIsSafe just below for how a candidate the class-based
-// arbitration alone would reject can still be admitted. Hoisted to file
-// scope (rather than declared inline inside main(), as it originally was)
-// so visionGapIsSafe can take it by reference.
-struct JctCandidate {
-    int vi; std::string fromWayId, movement, toWayId;
-    double arrDirX, arrDirY, lengthM, speedMps;
-    double rank; double arrivalTime;
-};
-
 // Compact JSON build (hand-rolled, matching ch_preprocess.cpp/ch_query.cpp's
 // own approach - no library) for the per-tick broadcast. vehicleType is
 // always one of this project's own small fixed set (never externally
@@ -483,7 +465,6 @@ struct JctCandidate {
 static std::string buildStateJson(double simClock, const std::vector<Vehicle>& vehicles, const RoadGraph& rg,
                                    long long totalSpawned, long long totalCompleted, size_t totalTrips, SignalMode signalMode,
                                    const RedlightController& redlights, const AutoWeightBoard& autoWeights,
-                                   const std::unordered_map<int, std::unordered_map<std::string, bool>>& densityGranted,
                                    const std::unordered_map<std::string, TypeStats>& completedByType,
                                    const EmergencyStats& emergencyStats, long long totalStuckVehicles, SimMode simMode,
                                    bool isFinal = false) {
@@ -559,8 +540,8 @@ static std::string buildStateJson(double simClock, const std::vector<Vehicle>& v
             if (signalMode == SignalMode::EmergencyOnly && preempt.phase == PreemptPhase::None) continue;
             std::unordered_set<std::string> seen;
             std::vector<const JunctionEdge*> approaches;
-            for (const JunctionEdge& je : rg.junctionEdges) {
-                if (je.junctionIdx != (int)ji) continue;
+            for (int edgeIdx : jn.edgeIndices) {
+                const JunctionEdge& je = rg.junctionEdges[edgeIdx];
                 if (!seen.insert(je.fromWayId + "|" + je.movement).second) continue;
                 approaches.push_back(&je);
             }
@@ -581,40 +562,12 @@ static std::string buildStateJson(double simClock, const std::vector<Vehicle>& v
                     colors[i] = computeLampColor(jn.signal, rg.nodeId[jn.primaryNodeIdx], rg.redlightGroups,
                                                   approaches[i]->fromWayId, approaches[i]->movement, simClock);
             } else {
-                // Auto/Density mode: ground truth for what's actually green
-                // is whatever the main loop's real per-tick arbitration
-                // (candidatesForJunction - see step 3) already decided for
-                // any approach that had a real vehicle competing this tick -
-                // densityGranted, filled in there and passed in here. The
-                // very first version of this rendering path (2026-09-02)
-                // instead recomputed its OWN ranking from scratch every
-                // broadcast, using a different tie-break (alphabetical here
-                // vs. first-arrived in the real arbitration's `rank`/
-                // `arrivalTime` sort) and considering EVERY configured
-                // approach as a candidate, not just ones with a real vehicle
-                // there. That was harmless once an approach's weight pulled
-                // clearly ahead of its rivals, but a real, observed bug for
-                // any approach still at/near a TIED weight - every fresh
-                // queue starts at weight exactly 0 (see AutoWeightBoard), and
-                // under light/moderate traffic a queue often clears before
-                // its weight ever climbs enough to break that tie - so the
-                // two computations could pick DIFFERENT winners: a real car
-                // the actual physics just let through could render red as if
-                // it ran the light, while some other, possibly-EMPTY approach
-                // rendered green instead. Only approaches with NO real
-                // candidate this tick (genuinely nobody there) fall through
-                // to the old weight-ranked synthetic fill below - purely
-                // cosmetic, so a signalized junction doesn't render all-red
-                // during a lull with nothing mid-crossing - seeded with the
-                // real-granted approaches as already "admitted" so it can
-                // never contradict them.
                 // One approach green at a time (the rule this project's signals
                 // follow - see backend/signal_rules.py): the main loop's
                 // Density admission serves a single approach, jn.densityWay,
                 // and this renders exactly that - green for it, red for every
                 // other approach, and yellow for it while a switch waits for
                 // the junction to clear (jn.densityPending).
-                (void)densityGranted;
                 for (size_t i = 0; i < approaches.size(); ++i) {
                     bool served = !jn.densityWay.empty() && approaches[i]->fromWayId == jn.densityWay;
                     colors[i] = served ? (jn.densityPending.empty() ? "green" : "yellow") : "red";
@@ -661,8 +614,8 @@ static std::string buildStateJson(double simClock, const std::vector<Vehicle>& v
             const JunctionInfo& jn = rg.junctions[ji];
             if (!jn.signal.present) continue;
             std::unordered_set<std::string> seenApproachWay;
-            for (const JunctionEdge& je : rg.junctionEdges) {
-                if (je.junctionIdx != (int)ji) continue;
+            for (int edgeIdx : jn.edgeIndices) {
+                const JunctionEdge& je = rg.junctionEdges[edgeIdx];
                 if (!seenApproachWay.insert(je.fromWayId).second) continue;
                 double weight = autoWeights.weightFor((int)ji, je.fromWayId);
                 if (!firstWeightEntry) out += ",";
@@ -715,61 +668,15 @@ static std::string buildStateJson(double simClock, const std::vector<Vehicle>& v
     bool first = true;
     for (auto& v : vehicles) {
         if (!v.active) continue;
-        const RouteStep& cur = v.route[v.routeIdx];
-        int fromNode = cur.isJunction ? rg.junctionEdges[cur.edgeIndex].from : rg.chainEdges[cur.edgeIndex].from;
-        int toNode = cur.isJunction ? rg.junctionEdges[cur.edgeIndex].to : rg.chainEdges[cur.edgeIndex].to;
-        double fx = rg.nodeX[fromNode], fy = rg.nodeY[fromNode], tx = rg.nodeX[toNode], ty = rg.nodeY[toNode];
-        double t = cur.length > 1e-6 ? std::max(0.0, std::min(1.0, v.distAlongEdge / cur.length)) : 0.0;
-
-        // Curved turning path: a junction edge connects two DIFFERENT
-        // approach nodes with a straight line, which is geometrically
-        // correct for routing/distance but renders as an instant snap from
-        // the arrival heading to the departure heading, right at the
-        // junction - real vehicles sweep through a turn radius instead. This
-        // bends the RENDERED path (never the physics - distAlongEdge/t above
-        // is untouched) into a quadratic Bezier - see road_graph.hpp's
-        // junctionEdgeCurvePoint for the actual math (shared with
-        // visionGapIsSafe's admission check, so both see the SAME real
-        // curved path a vehicle is actually drawn following).
-        double x, y, heading;
-        if (cur.isJunction) {
-            JunctionCurvePoint cp = junctionEdgeCurvePoint(rg.junctionEdges[cur.edgeIndex], fx, fy, tx, ty, cur.length, t);
-            x = cp.x; y = cp.y; heading = cp.headingRad;
-        } else {
-            x = fx + (tx - fx) * t; y = fy + (ty - fy) * t;
-            heading = std::atan2(ty - fy, tx - fx);
-        }
-
-        // Lateral offset from the raw edge (its node-chain, which on a
-        // two-way road runs down the geometric centreline - see
-        // ChainEdge::carriagewayCenterOffsetM) to where this vehicle should
-        // actually sit: its own carriageway's side, then centred in
-        // whichever of that carriageway's (at most 2) simulated lanes it's
-        // using. Junction edges are left at 0 (raw centreline between the
-        // two specific approach nodes) - see that field's own comment for
-        // why. Sent as a real metre offset, LEFT-of-heading positive
-        // (matching this map's left-hand-traffic convention elsewhere -
-        // see routetest.js's routeWorldLeftNormal), rather than baked
-        // straight into x/y, so the frontend can ease a sudden lane-change
-        // (the engine flips v.lane in one tick) into a smooth visual
-        // transition instead of a sideways teleport, without that easing
-        // also smearing out genuine forward motion.
-        double lateralOffsetM = 0.0;
-        if (!cur.isJunction) {
-            const ChainEdge& ce = rg.chainEdges[cur.edgeIndex];
-            int n = simLaneCount(ce);
-            int laneIdx = std::min(v.lane, n - 1);
-            lateralOffsetM = ce.carriagewayCenterOffsetM + ((n - 1) / 2.0 - laneIdx) * ce.laneWidthM;
-        }
-
+        // x/y is the centre of the body exactly where it is on the road, lane
+        // position included; h is the way the body points.
         if (!first) out += ",";
         first = false;
         out += "{\"id\":"; out += std::to_string(v.id);
-        out += ",\"x\":"; appendNum(x, 2);
-        out += ",\"y\":"; appendNum(y, 2);
-        out += ",\"h\":"; appendNum(heading, 3);
+        out += ",\"x\":"; appendNum(v.cx, 2);
+        out += ",\"y\":"; appendNum(v.cy, 2);
+        out += ",\"h\":"; appendNum(v.heading, 3);
         out += ",\"s\":"; appendNum(v.speed * 3.6, 1);
-        out += ",\"o\":"; appendNum(lateralOffsetM, 2);
         out += ",\"l\":"; appendNum(v.length, 1);
         out += ",\"w\":"; appendNum(v.width, 1);
         out += ",\"ty\":\""; out += v.vehicleType; out += "\"";
@@ -780,6 +687,12 @@ static std::string buildStateJson(double simClock, const std::vector<Vehicle>& v
         // dot can reflect real elapsed time rather than a bare on/off flag.
         // Omitted rather than sent as 0 for every other vehicle, matching
         // this function's existing sparse-field convention.
+        // Mood right now (0 calm - 100 worked up) and what the driver is doing
+        // (the Act enum's number) - shown in the selected vehicle's panel.
+        if (!v.externallyTracked) {
+            out += ",\"fr\":"; out += std::to_string((int)std::lround(v.frustration * 100));
+            out += ",\"ac\":"; out += std::to_string((int)v.act);
+        }
         if (v.autoDotOn) { out += ",\"aw\":"; appendNum(std::max(0.0, simClock - v.autoDotSince), 1); }
         // "ep" (emergencyPhase, only while v.emergency): 1 = still en route
         // to the incident, 2 = incident reached, now en route to its home
@@ -862,83 +775,17 @@ static std::string buildVehicleInfoJson(int id, const TripSpec* t) {
         if (t->accelMps2 > 0) { out += ",\"accelMps2\":"; appendNum(t->accelMps2, 2); }
         if (t->driverAge > 0) { out += ",\"driverAge\":"; appendNum(t->driverAge, 0); }
         if (t->responseTimeSec > 0) { out += ",\"responseTimeSec\":"; appendNum(t->responseTimeSec, 2); }
+        const DriverProfile d = makeDriver(*t);
+        out += ",\"driver\":{\"aggressiveness\":"; appendNum(d.aggressiveness, 2);
+        out += ",\"calmness\":"; appendNum(d.calmness, 2);
+        out += ",\"speedFactor\":"; appendNum(d.speedFactor, 2);
+        out += ",\"visionRangeM\":"; appendNum(d.visionRangeM, 0);
+        out += ",\"visionHalfAngle\":"; appendNum(d.visionHalfAngle, 3); out += "}";
         if (!t->homeAmenityId.empty()) { out += ",\"homeAmenityId\":"; appendJsonString(out, t->homeAmenityId); }
         if (!t->homeDepotName.empty()) { out += ",\"homeDepotName\":"; appendJsonString(out, t->homeDepotName); }
     }
     out += "}";
     return out;
-}
-
-// Second-opinion junction admission check, only ever consulted (see the main
-// loop's step 3) once the fast class-based movementsCompatible() gate has
-// ALREADY said no for a candidate - a real position-and-timing gap check
-// using the generic visionCone() primitive (vehicles.hpp), scoped to exactly
-// this junction's real occupants plus this tick's other just-admitted
-// candidates. This can only ever ADMIT a crossing the fast gate would have
-// refused, never refuse one the fast gate already allowed, so it's strictly
-// additive to that hand-verified safety baseline (see road_graph.hpp's
-// movementsCompatible comment for why a from-scratch replacement was
-// deliberately NOT attempted again here).
-//
-// The one case worth being paranoid about, because road_graph.hpp's own
-// history says an earlier rewrite got it wrong: a protected right/crossing
-// turn against opposing through traffic. That earlier attempt only checked
-// whether the two paths crossed geometrically, never whether the two
-// vehicles would actually BE at that crossing point at the same time - this
-// check is built entirely around real closing-speed/time-to-conflict
-// estimates specifically so it doesn't repeat that mistake: two vehicles
-// whose paths cross but who'd actually pass through minutes apart are
-// correctly judged safe, but two who'd arrive within SAFETY_MARGIN_SEC of
-// each other are not, regardless of movement class.
-static bool visionGapIsSafe(const RoadGraph& rg, const std::vector<Vehicle>& vehicles,
-                             const std::unordered_map<uint64_t, std::vector<int>>& groups,
-                             const JunctionInfo& jn, const JctCandidate& cand,
-                             const std::vector<const JctCandidate*>& accepted) {
-    const Vehicle& cv = vehicles[cand.vi];
-    VehiclePosition origin = vehicleWorldPosition(rg, cv);
-    double headingRad = std::atan2(cand.arrDirY, cand.arrDirX);
-    double candCrossSpeed = std::max(0.5, cand.speedMps);
-    double candTimeToMid = (cand.lengthM * 0.5) / candCrossSpeed;
-
-    // Real occupants of this junction's own edges right now (ground truth
-    // from `groups`, not a predicted freeAt timer) plus this tick's other
-    // already-accepted rivals (about to start moving even though their
-    // routeIdx hasn't advanced onto the junction edge yet) - each recorded
-    // with its OWN approach/speed so the hit loop below doesn't need to
-    // dig back into route state to tell the two kinds apart.
-    struct OccupantInfo { std::string fromWayId; double speedMps; };
-    std::unordered_map<int, OccupantInfo> occupants;
-    for (int edgeIdx : jn.edgeIndices) {
-        auto it = groups.find(edgeKey(RouteStep{true, edgeIdx, 0.0}, 0));
-        if (it == groups.end()) continue;
-        const JunctionEdge& oje = rg.junctionEdges[edgeIdx];
-        for (int vi : it->second) occupants[vi] = {oje.fromWayId, oje.speedMps};
-    }
-    for (const JctCandidate* other : accepted) occupants[other->vi] = {other->fromWayId, other->speedMps};
-
-    std::vector<int> candidateVis;
-    candidateVis.reserve(occupants.size());
-    for (auto& [vi, info] : occupants) candidateVis.push_back(vi);
-
-    // A junction needs looking both ways, not a narrow forward cone - wide
-    // half-angle (~115 degrees either side) and a range comfortably covering
-    // a real junction box plus a short approach. Named distinctly from
-    // vehicles.hpp's own VISION_RANGE_M (the lane-change cone's range) since
-    // a junction needs a shorter, wider look than a lane change does.
-    const double JUNCTION_VISION_HALF_ANGLE_RAD = 2.0;
-    const double JUNCTION_VISION_RANGE_M = 35.0;
-    const double SAFETY_MARGIN_SEC = 3.0;
-
-    auto hits = visionCone(rg, vehicles, candidateVis, origin.x, origin.y, headingRad, JUNCTION_VISION_HALF_ANGLE_RAD, JUNCTION_VISION_RANGE_M, cand.vi);
-    for (auto& h : hits) {
-        auto infoIt = occupants.find(h.vi);
-        if (infoIt == occupants.end()) continue; // defensive - every candidateVis entry has one
-        if (infoIt->second.fromWayId == cand.fromWayId) continue; // same approach - always safe (rule 1)
-        double oSpeed = std::max(0.5, infoIt->second.speedMps);
-        double oTimeToConflict = h.distM / oSpeed;
-        if (std::fabs(oTimeToConflict - candTimeToMid) < SAFETY_MARGIN_SEC) return false;
-    }
-    return true;
 }
 
 // Splices a freshly CH-resolved route from `v`'s current position onto
@@ -958,6 +805,7 @@ static bool dispatchVehicleToIncident(Vehicle& v, const RoadGraph& rg, const ChG
     if (newRoute.empty()) return false;
     v.route.resize(v.routeIdx + 1);
     v.route.insert(v.route.end(), newRoute.begin(), newRoute.end());
+    v.admitted = false;
     v.emergency = true;
     v.emergencyPhase = 1;
     v.dispatchTime = simClock;
@@ -966,7 +814,7 @@ static bool dispatchVehicleToIncident(Vehicle& v, const RoadGraph& rg, const ChG
 }
 
 // Control messages from the frontend - setSpeed/stop/getRoute/getVehicleInfo/
-// setAdvancedLaneAI/setSignalMode/triggerEmergency/dispatchIncident all do
+// setSignalMode/triggerEmergency/dispatchIncident all do
 // something now. triggerEmergency dispatches one already-selected, already-
 // active emergency-capable vehicle (ambulance/firetruck/police) to a clicked
 // map point. dispatchIncident (Phase 5's incident-preset system) is the auto
@@ -977,7 +825,7 @@ static bool dispatchVehicleToIncident(Vehicle& v, const RoadGraph& rg, const ChG
 // sim-minutes (a periodic frontend prompt), never per tick. Both funnel into
 // dispatchVehicleToIncident above for the actual route-splice + flag work.
 static void handleCommand(const std::string& text, WsClient& fromClient, double& speedMultiplier, bool& stopRequested,
-                           bool& advancedLaneAI, SignalMode& signalMode, std::vector<Vehicle>& vehicles,
+                           SignalMode& signalMode, std::vector<Vehicle>& vehicles,
                            const RoadGraph& rg, const ChGraph& chg, const std::vector<TripSpec>& trips,
                            const std::unordered_map<std::string, std::string>& depotNodeByAmenityId,
                            double simClock, size_t liveVehicleSlotBase, int maxLiveVehicles,
@@ -991,10 +839,6 @@ static void handleCommand(const std::string& text, WsClient& fromClient, double&
             std::cerr << "[sim] speed set to " << speedMultiplier << "x\n";
         } else if (*cmd == "stop") {
             stopRequested = true;
-        } else if (*cmd == "setAdvancedLaneAI") {
-            const JsonValue* val = msg.find("value");
-            if (val && val->type == JsonValue::Type::Bool) advancedLaneAI = val->boolVal;
-            std::cerr << "[sim] advanced lane AI (vision + mini-pathfinding) " << (advancedLaneAI ? "ON" : "OFF") << "\n";
         } else if (*cmd == "setSignalMode") {
             auto val = msg.str("value");
             if (val) signalMode = signalModeFromString(*val);
@@ -1065,8 +909,7 @@ static void handleCommand(const std::string& text, WsClient& fromClient, double&
                 for (size_t i = 0; i < vehicles.size(); ++i) {
                     Vehicle& v = vehicles[i];
                     if (!v.active || v.emergency || v.externallyTracked || v.vehicleType != type) continue; // a real GPS vehicle is dispatched by fear_backend, never by the sim
-                    VehiclePosition pos = vehicleWorldPosition(rg, v);
-                    double dx = pos.x - x, dy = pos.y - y;
+                    double dx = v.cx - x, dy = v.cy - y;
                     candidates.emplace_back(dx * dx + dy * dy, i);
                 }
                 std::sort(candidates.begin(), candidates.end(),
@@ -1135,9 +978,9 @@ static void handleCommand(const std::string& text, WsClient& fromClient, double&
                 std::string err;
                 std::vector<RouteStep> toDepot = resolveRoute(rg, chg, fromNodeId, hit->second, err);
                 if (!toDepot.empty()) {
-                    found->route = std::move(toDepot);
-                    found->routeIdx = 0; found->distAlongEdge = 0;
-                    found->lane = desiredLaneForStep(rg, found->route, 0);
+                    found->route.resize(found->routeIdx + 1); // carry on from where it is, not from the next node
+                    found->route.insert(found->route.end(), toDepot.begin(), toDepot.end());
+                    found->admitted = false;
                 }
             }
             found->emergency = false;
@@ -1260,11 +1103,20 @@ static void handleCommand(const std::string& text, WsClient& fromClient, double&
             v.route = std::move(route);
             v.routeIdx = 0;
             v.distAlongEdge = snap.distAlongEdge;
-            v.lane = 0;
+            v.lat = 0.0; // GPS cannot tell lanes apart: middle of its own carriageway
+            for (auto& c : v.cross) c.valid = false;
+            if (snap.isJunction) {
+                const JunctionEdge& je = rg.junctionEdges[snap.edgeIndex];
+                Crossing& c = v.cross[0];
+                c.valid = true; c.idx = 0; c.junction = je.junctionIdx; c.edge = snap.edgeIndex;
+                c.latIn = c.latOut = 0; c.enteredAt = simClock;
+                c.path = buildPath(rg, je, 0, 0);
+                c.prog = v.distAlongEdge = snap.distAlongEdge / std::max(0.1, je.lengthM) * c.path.len;
+                v.route[0].length = c.path.len;
+            }
             v.speed = std::max(0.0, speedKmh / 3.6);
             v.accel = 0.0;
             v.active = true;
-            v.gate = 0;
             v.externallyTracked = true;
             v.externalVehicleId = *vehicleId;
             v.lastReportedLat = *latOpt;
@@ -1289,13 +1141,6 @@ static void handleCommand(const std::string& text, WsClient& fromClient, double&
             auto val = msg.str("value");
             if (val) simMode = simModeFromString(*val);
             std::cerr << "[sim] vehicle-source mode set to " << simModeToString(simMode) << "\n";
-        } else if (*cmd == "setLiveOnly") {
-            // Back-compat alias for the boolean flag SimMode replaced: true
-            // meant "show only real GPS vehicles", which is exactly Realistic.
-            const JsonValue* val = msg.find("value");
-            if (val && val->type == JsonValue::Type::Bool)
-                simMode = val->boolVal ? SimMode::Realistic : SimMode::Simulation;
-            std::cerr << "[sim] vehicle-source mode set to " << simModeToString(simMode) << " (legacy setLiveOnly)\n";
         } else {
             std::cerr << "[sim] control message noted (no effect until a later phase): " << text << "\n";
         }
@@ -1308,7 +1153,7 @@ int main(int argc, char** argv) {
     if (argc < 4) {
         std::cerr << "usage: sim_engine <map_data.json> <map_data.ch.bin> <vehicles.json> "
                      "[--sim-seconds N] [--concurrency N] [--ramp-seconds N] [--stats-interval N] "
-                     "[--track-vehicle ID] [--port N] [--speed N] [--headless] [--advanced-lane-ai] "
+                     "[--track-vehicle ID] [--port N] [--speed N] [--headless] "
                      "[--signal-mode default|emergency|density] [--mode simulation|realistic]\n";
         return 2;
     }
@@ -1317,11 +1162,6 @@ int main(int argc, char** argv) {
     long long concurrency = -1;
     int trackId = -1, port = 8766;
     bool headless = false; // --headless skips the websocket server + real-time pacing (Phase 2's original mode - runs flat out, for scripted testing)
-    // Off by default - see vehicles.hpp's laneVisionCost own comment for why
-    // this costs more per vehicle per tick than the default heuristic.
-    // Toggleable live via {"cmd":"setAdvancedLaneAI","value":true|false} too
-    // (see handleCommand).
-    bool advancedLaneAI = false;
     // Phase 4 - see redlights.hpp's SignalMode comment. Toggleable live via
     // {"cmd":"setSignalMode","value":"default"|"emergency"|"density"}.
     SignalMode signalMode = SignalMode::Default;
@@ -1342,7 +1182,6 @@ int main(int argc, char** argv) {
         else if (a == "--port") port = std::stoi(nextVal(a.c_str()));
         else if (a == "--speed") speedMultiplier = std::max(0.1, std::min(24.0, std::stod(nextVal(a.c_str()))));
         else if (a == "--headless") headless = true;
-        else if (a == "--advanced-lane-ai") advancedLaneAI = true;
         else if (a == "--signal-mode") signalMode = signalModeFromString(nextVal(a.c_str()));
         else if (a == "--mode") simMode = simModeFromString(nextVal(a.c_str()));
         else { std::cerr << "unknown argument: " << a << "\n"; return 2; }
@@ -1432,16 +1271,22 @@ int main(int argc, char** argv) {
         // iteration.
         RedlightController redlights;
         AutoWeightBoard autoWeights;
-        // Ground truth for Density mode's rendered lamp colors: which
-        // (junctionIdx, fromWayId) approaches actually had a real vehicle
-        // competing for entry THIS tick (map present at all) and whether the
-        // real arbitration below (candidatesForJunction) actually granted it
-        // (bool value) - see buildStateJson's Density branch for why
-        // rendering must consult this instead of re-deriving its own
-        // ranking from scratch. Declared here (outside the per-tick rep
-        // loop), like autoWeights, so the last tick's values are still in
-        // scope for step 7's broadcast.
-        std::unordered_map<int, std::unordered_map<std::string, bool>> densityGranted;
+        TrafficModel traffic(rg, vehicles);
+        // The colour a movement faces. Preemption wins; then density mode's
+        // served approach; otherwise the fixed timetable.
+        auto lightFor = [&](const JunctionEdge& je, double clock) -> Light {
+            const JunctionInfo& jn = rg.junctions[je.junctionIdx];
+            if (!jn.signal.present) return Light::None;
+            PreemptStatus preempt = redlights.preemptStatus(je.junctionIdx, simClock);
+            if (preempt.phase != PreemptPhase::None && je.fromWayId == preempt.fromWayId) return Light::Green;
+            if (preempt.phase == PreemptPhase::Active) return Light::Red;
+            if (signalMode == SignalMode::Density) {
+                if (je.fromWayId != jn.densityWay) return Light::Red;
+                return jn.densityPending.empty() ? Light::Green : Light::Yellow;
+            }
+            std::string color = computeLampColor(jn.signal, rg.nodeId[jn.primaryNodeIdx], rg.redlightGroups, je.fromWayId, je.movement, clock);
+            return color == "green" ? Light::Green : color == "yellow" ? Light::Yellow : Light::Red;
+        };
 
         // Persistent per-tick scratch buffers for the live per-chain-edge
         // congestion tracking (see RoadGraph::chainEdgeLiveSpeed's own
@@ -1456,7 +1301,7 @@ int main(int argc, char** argv) {
         bool allDone = false;
         while (simClock < simSeconds && !stopRequested && !allDone) {
             auto tickWallStart = Clock::now();
-            if (!headless) server.pump([&](const std::string& text, WsClient& fc) { handleCommand(text, fc, speedMultiplier, stopRequested, advancedLaneAI, signalMode, vehicles, rg, chg, trips, depotNodeByAmenityId, simClock, liveVehicleSlotBase, MAX_LIVE_VEHICLES, liveSlotByExternalId, simMode); });
+            if (!headless) server.pump([&](const std::string& text, WsClient& fc) { handleCommand(text, fc, speedMultiplier, stopRequested, signalMode, vehicles, rg, chg, trips, depotNodeByAmenityId, simClock, liveVehicleSlotBase, MAX_LIVE_VEHICLES, liveSlotByExternalId, simMode); });
 
             // How many dt=1/20s physics ticks to run before the next
             // broadcast/sleep (step 7) - see that step's own comment for why
@@ -1546,6 +1391,7 @@ int main(int argc, char** argv) {
             // immediately, which would spin forever on a single persistently
             // busy road instead of moving on to try other trips).
             long long spawnedThisTick = 0;
+            std::set<std::pair<bool, int>> spawnedOn; // one new vehicle per road segment per tick
             auto trySpawnIndex = [&](size_t idx) -> bool {
                 const TripSpec& t = trips[idx];
                 std::string err;
@@ -1556,26 +1402,20 @@ int main(int argc, char** argv) {
                     std::cerr << "[sim] WARN vehicle " << t.id << " route failed: " << err << "\n";
                     return true;
                 }
-                int spawnLane = desiredLaneForStep(rg, route, 0);
-                // Checked for EITHER edge type - a route that starts already
-                // crossing a junction (its origin node IS an intersection)
-                // used to skip this check entirely, which let unbounded
-                // numbers of trips spawn on top of each other at any popular
-                // junction-node origin (a real, observed cause of large
-                // vehicle pileups, not just a rare edge case - see the map's
-                // own busiest junction-adjacent depots). Junction edges have
-                // no real lane concept (see desiredLaneForStep/edgeKey), so
-                // the lane match is skipped there - any existing occupant of
-                // that same junction edge blocks a fresh spawn onto it.
-                for (auto& ov : vehicles) {
-                    if (!ov.active || ov.route.empty()) continue;
-                    const RouteStep& os = ov.route[ov.routeIdx];
-                    if (os.isJunction != route[0].isJunction || os.edgeIndex != route[0].edgeIndex) continue;
-                    if (!route[0].isJunction && ov.lane != spawnLane) continue;
-                    if (ov.distAlongEdge < SPAWN_CLEARANCE_M) return false; // blocked - caller re-queues
+                // Start in any lane that has room, nearest the kerb first.
+                Vehicle probe; probe.width = t.width; probe.driver = makeDriver(t);
+                double lat = 0; bool placed = false;
+                int lanesHere = route[0].isJunction ? 1 : rg.chainEdges[route[0].edgeIndex].lanesPerDirection;
+                for (int l = 0; l < lanesHere && !placed; ++l) {
+                    if (!route[0].isJunction) lat = traffic.laneCentre(rg.chainEdges[route[0].edgeIndex], l, probe);
+                    placed = spawnedOn.count({route[0].isJunction, route[0].edgeIndex}) == 0 && traffic.startIsFree(route, lat, t.width, t.length);
                 }
+                if (!placed) return false; // blocked - caller re-queues
+                spawnedOn.insert({route[0].isJunction, route[0].edgeIndex});
                 totalSpawned++;
                 Vehicle& v = vehicles[idx];
+                v = Vehicle{};
+                v.driver = probe.driver;
                 v.id = t.id; v.vehicleType = t.vehicleType; v.length = t.length; v.width = t.width;
                 v.maxSpeedMps = t.maxSpeedKmh / 3.6;
                 const TypeProfile& prof = profileFor(t.vehicleType);
@@ -1583,7 +1423,8 @@ int main(int argc, char** argv) {
                 v.bComfort = prof.bComfort; v.headwayT = prof.headwayT; v.minGap = prof.minGap;
                 v.route = std::move(route);
                 v.routeIdx = 0; v.distAlongEdge = 0; v.speed = 0; v.active = true;
-                v.lane = spawnLane;
+                v.lat = v.latTarget = lat;
+                if (v.route[0].isJunction) traffic.enterJunction(v, 0, 0, 0, 0, simClock);
                 v.spawnSimTime = simClock; v.waitTimeSec = 0; v.arrivalAtStopLineTime = -1;
                 v.homeAmenityId = t.homeAmenityId;
                 v.emergency = false; v.emergencyPhase = 0; v.dispatchTime = -1; v.incidentArrivalTime = -1;
@@ -1634,101 +1475,8 @@ int main(int argc, char** argv) {
                 }
             }
 
-            // 1.5. Discretionary lane changing (overtaking) - decide/update
-            // each vehicle's lane BEFORE grouping, so every step downstream
-            // (grouping, arbitration, IDM) just sees each vehicle's already-
-            // current lane with no further changes needed - see
-            // vehicles.hpp's lane-changing section for the model. Wide
-            // vehicles (isWideVehicle) and junction-edge vehicles are
-            // excluded entirely: junction-edge vehicles because lanes aren't
-            // meaningful once inside the box (see desiredLaneForStep), wide
-            // ones because they can't share a lane split with anyone anyway.
-            {
-                std::unordered_map<int, std::vector<int>> byChainEdge;
-                for (size_t vi = 0; vi < vehicles.size(); ++vi) {
-                    Vehicle& v = vehicles[vi];
-                    // externallyTracked (live/GPS-tracked) vehicles always sit
-                    // in lane 0 and never discretionarily change lanes - see
-                    // Vehicle::externallyTracked's own comment.
-                    if (!v.active || v.externallyTracked || v.route[v.routeIdx].isJunction) continue;
-                    byChainEdge[v.route[v.routeIdx].edgeIndex].push_back((int)vi);
-                }
-                for (auto& [edgeIdx, idxs] : byChainEdge) {
-                    const ChainEdge& ce = rg.chainEdges[edgeIdx];
-                    if (simLaneCount(ce) < 2) continue;
-                    std::sort(idxs.begin(), idxs.end(), [&](int a, int b) { return vehicles[a].distAlongEdge < vehicles[b].distAlongEdge; });
-                    for (int vi : idxs) {
-                        Vehicle& v = vehicles[vi];
-                        if (isWideVehicle(v.width)) continue;
-                        if (simClock < v.nextLaneEvalAt) continue;
-                        v.nextLaneEvalAt = simClock + 0.8 + 0.4 * (vi % 5); // staggered so the whole edge doesn't re-evaluate in lockstep
-
-                        int homeLane = desiredLaneForStep(rg, v.route, v.routeIdx);
-                        double distToEnd = ce.lengthM - v.distAlongEdge;
-                        double mergeBackDist = std::max(35.0, v.speed * 3.0);
-
-                        // Only a movement that actually REQUIRES the crossing
-                        // lane (right turn / u-turn - homeLane 1, see
-                        // desiredLaneForStep) forces a lane change here. A
-                        // through movement's "home" of lane 0 is just the
-                        // spawn-time default, not a real requirement - going
-                        // straight works fine from either lane - so it's
-                        // left alone entirely: a vehicle that drifted into
-                        // lane 1 (an earlier overtake) stays there until it
-                        // has its own reason to move, rather than being
-                        // yanked back to lane 0 on every approach regardless
-                        // of whether anything ahead actually needs it.
-                        if (homeLane == 1 && v.lane != 1) {
-                            bool urgent = distToEnd <= mergeBackDist;
-                            double gapA = urgent ? MERGE_BACK_GAP_AHEAD_M : LANE_CHANGE_GAP_AHEAD_M;
-                            double gapB = urgent ? MERGE_BACK_GAP_BEHIND_M : LANE_CHANGE_GAP_BEHIND_M;
-                            if (laneChangeSafe(idxs, vehicles, v, vi, 1, gapA, gapB)) v.lane = 1;
-                            continue;
-                        }
-
-                        // Cruising - consider overtaking. Deliberately NOT
-                        // skipped near a junction: the single most useful
-                        // case is exactly there - getting around a vehicle
-                        // that's stopped ahead waiting to turn on red.
-                        int otherLane = 1 - v.lane;
-                        if (advancedLaneAI) {
-                            // "Vision" mode: score both lanes over the next
-                            // VISION_RANGE_M rather than just reacting to the
-                            // immediate leader - see laneVisionCost's own
-                            // comment. The margin avoids flip-flopping when
-                            // both lanes are roughly equally clear.
-                            double desiredSpeed = std::min(v.maxSpeedMps, ce.freeFlowSpeedMps);
-                            double costHome = laneVisionCost(rg, idxs, vehicles, v.lane, v, vi, desiredSpeed);
-                            double costOther = laneVisionCost(rg, idxs, vehicles, otherLane, v, vi, desiredSpeed);
-                            if (costOther + 0.5 < costHome &&
-                                laneChangeSafe(idxs, vehicles, v, vi, otherLane, LANE_CHANGE_GAP_AHEAD_M, LANE_CHANGE_GAP_BEHIND_M))
-                                v.lane = otherLane;
-                            continue;
-                        }
-                        LaneNeighbors here = findLaneNeighbors(idxs, vehicles, v.lane, v.distAlongEdge, vi);
-                        if (here.aheadVi < 0) continue;
-                        const Vehicle& leader = vehicles[here.aheadVi];
-                        double gapToLeader = leader.distAlongEdge - leader.length - v.distAlongEdge;
-                        double desiredGap = v.minGap + v.speed * v.headwayT;
-                        bool leaderSlow = leader.speed < v.maxSpeedMps * 0.85 && gapToLeader < std::max(desiredGap * 1.4, 10.0);
-                        if (!leaderSlow) continue;
-                        if (laneChangeSafe(idxs, vehicles, v, vi, otherLane, LANE_CHANGE_GAP_AHEAD_M, LANE_CHANGE_GAP_BEHIND_M))
-                            v.lane = otherLane;
-                    }
-                }
-            }
-
-            // 2. Group active vehicles by current edge, ordered by position
-            // (back of the vector = front of the physical queue).
-            std::unordered_map<uint64_t, std::vector<int>> groups;
-            groups.reserve((size_t)activeCount * 2 + 16);
-            for (size_t vi = 0; vi < vehicles.size(); ++vi) {
-                Vehicle& v = vehicles[vi];
-                if (!v.active) continue;
-                groups[edgeKey(v.route[v.routeIdx], v.lane)].push_back((int)vi);
-            }
-            for (auto& [k, idxs] : groups)
-                std::sort(idxs.begin(), idxs.end(), [&](int a, int b) { return vehicles[a].distAlongEdge < vehicles[b].distAlongEdge; });
+            // 2. Where everyone is.
+            traffic.begin();
 
             // 2.5. Live per-chain-edge congestion tracking ("the CH path is
             // a suggestion" - see vehicles.hpp's liveWeightedRoute and
@@ -1755,16 +1503,7 @@ int main(int argc, char** argv) {
                 }
             }
 
-            // 3. Signal/priority gating for each edge-group's front vehicle.
-            // Evaluated every tick (not just "at the line") so IDM sees the
-            // obstacle from a distance and brakes smoothly, not just at the
-            // last moment - see file header discussion. Unsignalized
-            // junctions run one small arbitration per junction per tick:
-            // highest road-class rank wins, ties broken by whoever became
-            // the front of its approach first (first-come-first-served),
-            // gated by a minimum discharge headway so one approach can't
-            // starve every other one instantly.
-            for (auto& v : vehicles) v.gate = 0;
+            // 3. Signals, then who may enter each junction.
 
             // Clears last tick's Auto/Density weight tally (see
             // AutoWeightBoard::beginTick) before this tick submits fresh
@@ -1772,7 +1511,6 @@ int main(int argc, char** argv) {
             // state deliberately has nothing to clear here (see its own
             // header comment), so only AutoWeightBoard needs this.
             autoWeights.beginTick();
-            densityGranted.clear();
 
             // Emergency preemption (EmergencyOnly AND Density mode - Default
             // mode has no emergency-vehicle-awareness at all, see
@@ -1848,9 +1586,8 @@ int main(int argc, char** argv) {
                         // never drops back to red mid-crossing.
                         const JunctionEdge& je = rg.junctionEdges[cur.edgeIndex];
                         if (rg.junctions[je.junctionIdx].signal.present) {
-                            VehiclePosition pos = vehicleWorldPosition(rg, fv);
                             redlights.reportEmergency(je.junctionIdx, {je.fromWayId, je.movement, je.toWayId, je.arrDirX, je.arrDirY,
-                                                                        pos.x, pos.y, simClock + PREEMPT_YELLOW_SEC, simClock + PREEMPT_GRACE_SEC}, simClock);
+                                                                        fv.cx, fv.cy, simClock + PREEMPT_YELLOW_SEC, simClock + PREEMPT_GRACE_SEC}, simClock);
                         }
                         continue;
                     }
@@ -1864,9 +1601,8 @@ int main(int argc, char** argv) {
                                 double refSpeed = std::max(fv.speed, 3.0); // floor: a vehicle briefly stopped/crawling on approach still preempts, instead of reading as an infinite ETA
                                 double etaSec = dist / refSpeed;
                                 if (etaSec <= PREEMPT_LEAD_SEC) {
-                                    VehiclePosition pos = vehicleWorldPosition(rg, fv);
-                                    redlights.reportEmergency(je.junctionIdx, {je.fromWayId, je.movement, je.toWayId, je.arrDirX, je.arrDirY,
-                                                                                pos.x, pos.y, simClock + PREEMPT_YELLOW_SEC, simClock + PREEMPT_GRACE_SEC}, simClock);
+                                            redlights.reportEmergency(je.junctionIdx, {je.fromWayId, je.movement, je.toWayId, je.arrDirX, je.arrDirY,
+                                                                                fv.cx, fv.cy, simClock + PREEMPT_YELLOW_SEC, simClock + PREEMPT_GRACE_SEC}, simClock);
                                 }
                                 break; // only the NEXT signalized junction ahead matters
                             }
@@ -1878,423 +1614,90 @@ int main(int argc, char** argv) {
                 }
             }
 
-            // Auto/Density mode's per-approach weight board (rewritten from
-            // scratch 2026-09-02 - see redlights.hpp's AutoWeightBoard): every
-            // vehicle currently showing its green queue-chain dot (autoDotOn,
-            // set below from LAST tick's gate outcome - one tick of lag,
-            // same as the ordinary impatience-rank feedback loop already
-            // accepted throughout this file) feeds its OWN elapsed queue time
-            // in seconds into its approach's tally, weighted by vehicle type.
+            // Density mode. Every queued vehicle (autoDotOn, set just below on the
+            // previous tick) adds its own waiting time to its approach's weight.
+            // One approach is served at a time: it keeps the green for at least
+            // MIN while it has traffic and at most MAX while others wait; the
+            // next one starts only when the junction is clear of the last.
             if (signalMode == SignalMode::Density) {
+                constexpr double DENSITY_MIN_GREEN_SEC = 6.0;
+                constexpr double DENSITY_MAX_GREEN_SEC = 30.0;
                 for (auto& v : vehicles) {
-                    if (!v.active || !v.autoDotOn || v.route[v.routeIdx].isJunction) continue;
-                    if (v.routeIdx + 1 >= v.route.size()) continue;
-                    const RouteStep& nxt = v.route[v.routeIdx + 1];
-                    if (!nxt.isJunction) continue;
-                    const JunctionEdge& je = rg.junctionEdges[nxt.edgeIndex];
-                    double queuedSeconds = v.autoDotSince >= 0 ? std::max(0.0, simClock - v.autoDotSince) : 0.0;
-                    autoWeights.addWait(je.junctionIdx, je.fromWayId, v.vehicleType, queuedSeconds);
+                    if (!v.active || !v.autoDotOn || !v.nextJ) continue;
+                    const JunctionEdge& je = rg.junctionEdges[v.route[v.nextJ].edgeIndex];
+                    autoWeights.addWait(je.junctionIdx, je.fromWayId, v.vehicleType, std::max(0.0, simClock - v.autoDotSince));
                 }
-            }
-
-            // Candidates competing for entry into each unsignalized junction
-            // this tick (one per approach-lane, i.e. per group's front
-            // vehicle) - see the release loop just below for how more than
-            // one of these can actually be let through together. (JctCandidate
-            // itself is declared at file scope, above buildStateJson, so
-            // visionGapIsSafe can take it by reference.)
-            std::unordered_map<int, std::vector<JctCandidate>> candidatesForJunction;
-
-            for (auto& [k, idxs] : groups) {
-                if (idxs.empty()) continue;
-                int frontVi = idxs.back();
-                Vehicle& fv = vehicles[frontVi];
-                if (fv.routeIdx + 1 >= fv.route.size()) continue;
-                const RouteStep& nxt = fv.route[fv.routeIdx + 1];
-                if (!nxt.isJunction) { fv.gate = 1; continue; }
-                const JunctionEdge& je = rg.junctionEdges[nxt.edgeIndex];
-                const JunctionInfo& jn = rg.junctions[je.junctionIdx];
-
-                PreemptStatus preempt = jn.signal.present ? redlights.preemptStatus(je.junctionIdx, simClock) : PreemptStatus{};
-                if (preempt.phase != PreemptPhase::None && je.fromWayId == preempt.fromWayId) {
-                    // The priority approach is forced green for the WHOLE
-                    // preemption episode - Clearing included, not just
-                    // Active - so the emergency vehicle itself is never made
-                    // to wait on its own preemption. Clearing only gives
-                    // CONFLICTING traffic a warning before being cut off
-                    // (see redlights.hpp's PreemptPhase comment); it must
-                    // never delay the vehicle that preemption exists for in
-                    // the first place. A real, observed bug before this fix:
-                    // a route crossing a multi-leg junction cluster (see
-                    // road_graph.hpp's junction-merging) can trigger a FRESH
-                    // Clearing episode for its second leg with only a second
-                    // or two of real lead time left (the first leg's Active
-                    // phase had just ended) - falling through to ordinary
-                    // fixed-time logic for that approach during Clearing (as
-                    // this branch used to) could show it red at exactly that
-                    // moment, stopping the ambulance mid-cluster.
-                    fv.gate = 1;
-                } else if (preempt.phase == PreemptPhase::Active) {
-                    // One approach green at a time: while preemption is
-                    // Active, every approach other than the emergency
-                    // vehicle's is held red - no "compatible movement"
-                    // exception, so two approaches are never green together.
-                    // (The spill-back concern below is handled by step 3's
-                    // stuck check, which lets the hold lapse when the
-                    // emergency vehicle itself is blocked.) Earlier rationale,
-                    // kept for context:
-                    // Active's other half: every approach that would
-                    // genuinely CONFLICT with the priority movement forced
-                    // red - not a rank bonus fed into the ordinary
-                    // arbitration below. A real, observed problem this
-                    // guards against: blanket-forcing EVERY other approach
-                    // red (this branch's original form) for as long as an
-                    // emergency vehicle takes to cross a large, busy multi-
-                    // approach junction (routinely 15+ seconds at a big
-                    // cluster) could back cross traffic up badly enough to
-                    // spill back and physically block the emergency
-                    // vehicle's own path too - defeating the entire point of
-                    // preemption. movementsCompatible (road_graph.hpp) is
-                    // the SAME hand-verified rule Density mode's own
-                    // arbitration already trusts for real safety - a genuine
-                    // conflict (crossing paths) still serializes exactly as
-                    // before; only a movement that provably can't collide
-                    // with the priority one (e.g. true opposite-direction
-                    // through traffic) is spared and falls through to its
-                    // own ordinary logic below instead.
-                    fv.gate = 2;
-                } else if (jn.signal.present && (signalMode == SignalMode::Default || signalMode == SignalMode::EmergencyOnly)) {
-                    // No forced state applies to THIS approach right now (no
-                    // preemption pending at all, Clearing but this isn't the
-                    // preempted approach, or Active but this approach is
-                    // provably compatible with the priority one) - ordinary
-                    // fixed-time math, unaffected either way. A currently-
-                    // green approach here is what Clearing relabels yellow
-                    // on the client (see buildStateJson) as its warning that
-                    // a forced red may be coming, but nothing here treats it
-                    // any differently from an ordinary unpreempted tick.
-                    std::string color = computeLampColor(jn.signal, rg.nodeId[jn.primaryNodeIdx], rg.redlightGroups, je.fromWayId, je.movement, simClock);
-                    fv.gate = (color == "green") ? 1 : 2;
-                } else {
-                    if (fv.arrivalAtStopLineTime < 0) fv.arrivalAtStopLineTime = simClock;
-                    // Effective rank climbs with wait time (see
-                    // IMPATIENCE_SEC's own comment) so a low-class approach
-                    // isn't starved forever behind a busier cross-street. A
-                    // signalized junction running Auto/Density mode instead
-                    // of the fixed-time branch above (see redlights.hpp's
-                    // SignalMode comment) swaps in that mode's own live
-                    // AutoWeightBoard total in place of the plain road-class
-                    // rank; a genuinely unsignalized junction (any mode)
-                    // always uses the plain road-class rank.
-                    double waited = std::max(0.0, simClock - fv.arrivalAtStopLineTime);
-                    double rank = (jn.signal.present && signalMode == SignalMode::Density)
-                        ? autoWeights.weightFor(je.junctionIdx, je.fromWayId)
-                        : je.priorityRank + waited / IMPATIENCE_SEC;
-                    candidatesForJunction[je.junctionIdx].push_back({frontVi, je.fromWayId, je.movement, je.toWayId,
-                        je.arrDirX, je.arrDirY, je.lengthM, je.speedMps, rank, fv.arrivalAtStopLineTime});
-                    // Real candidate this tick - default not-yet-granted
-                    // (flipped to true below iff arbitration actually admits
-                    // it); only recorded for signalized junctions since only
-                    // those are ever rendered as lamps. emplace so a sibling
-                    // lane group sharing this fromWayId (e.g. a left-turn
-                    // lane alongside a through lane) doesn't reset an
-                    // already-recorded entry back to false.
-                    if (jn.signal.present) densityGranted[je.junctionIdx].emplace(je.fromWayId, false);
-                    fv.gate = 2; // tentatively closed, possibly flipped below
-                }
-            }
-            // Two candidate movements at the same unsignalized junction (or a
-            // signalized one under Density mode - see redlights.hpp's
-            // SignalMode) can discharge in the same window - i.e. the
-            // junction's effective capacity this tick, the "width of the
-            // intersection" fix - when they provably don't cross paths (see
-            // road_graph.hpp's movementsCompatible for the exact rule).
-            // Anything else still serializes - flow-channel fidelity, not
-            // full conflict-point geometry; relaxing only the provably-safe
-            // cases widens real bottlenecks without inventing new
-            // mid-junction collisions.
-            for (auto& [jidx, cands] : candidatesForJunction) {
-                JunctionInfo& jn = rg.junctions[jidx];
-                jn.inFlight.erase(std::remove_if(jn.inFlight.begin(), jn.inFlight.end(),
-                    [&](const JctFlight& f) { return simClock >= f.freeAt; }), jn.inFlight.end());
-
-                std::vector<const JctCandidate*> order;
-                order.reserve(cands.size());
-                for (auto& c : cands) order.push_back(&c);
-                std::sort(order.begin(), order.end(), [](const JctCandidate* a, const JctCandidate* b) {
-                    if (a->rank != b->rank) return a->rank > b->rank;
-                    return a->arrivalTime < b->arrivalTime;
-                });
-
-                // A signalized junction in Density mode serves ONE approach at a
-                // time (never two greens together): the busiest (highest weight)
-                // approach gets the green, keeps it for at least
-                // DENSITY_MIN_GREEN_SEC while it still has traffic and at most
-                // DENSITY_MAX_GREEN_SEC while others wait, and the next approach
-                // starts only once the previous approach's vehicles have left
-                // the junction (all-red clearance - shown as yellow on the
-                // outgoing approach, see buildStateJson).
-                std::string servedWay;
-                if (jn.signal.present && signalMode == SignalMode::Density && !order.empty()) {
-                    constexpr double DENSITY_MIN_GREEN_SEC = 6.0;
-                    constexpr double DENSITY_MAX_GREEN_SEC = 30.0;
-                    bool currentQueued = false;
-                    for (const JctCandidate* c : order) if (c->fromWayId == jn.densityWay) { currentQueued = true; break; }
+                for (int j : traffic.junctionsWithTraffic()) {
+                    JunctionInfo& jn = rg.junctions[j];
+                    if (!jn.signal.present) continue;
+                    // Busiest approach with somebody there to use it, the
+                    // current one apart; ties go to the first in map order.
+                    bool currentInUse = false;
+                    std::string next; double nextWeight = -1;
+                    for (int vi : traffic.approaching(j)) {
+                        const Vehicle& v = vehicles[vi];
+                        if (v.stopDist > std::max(15.0, v.speed * 4.0)) continue;
+                        const std::string& way = rg.junctionEdges[v.route[v.nextJ].edgeIndex].fromWayId;
+                        if (way == jn.densityWay) { currentInUse = true; continue; }
+                        double w = autoWeights.weightFor(j, way);
+                        if (w > nextWeight || (w == nextWeight && way < next)) { nextWeight = w; next = way; }
+                    }
                     double held = jn.densitySince < 0 ? 1e9 : simClock - jn.densitySince;
-                    std::string want = jn.densityWay;
-                    if (want.empty() || (!currentQueued && held >= DENSITY_MIN_GREEN_SEC) || held >= DENSITY_MAX_GREEN_SEC) {
-                        want.clear();
-                        for (const JctCandidate* c : order) if (c->fromWayId != jn.densityWay) { want = c->fromWayId; break; }
-                        if (want.empty()) { want = jn.densityWay; jn.densitySince = simClock; } // nobody else waiting
-                    }
-                    if (want != jn.densityWay) {
-                        bool clear = true;
-                        for (auto& f : jn.inFlight) if (f.fromWayId != want) { clear = false; break; }
-                        if (!clear) { jn.densityPending = want; continue; } // all-red until the junction is clear
-                        jn.densityWay = want;
-                        jn.densitySince = simClock;
-                    }
-                    jn.densityPending.clear();
-                    servedWay = jn.densityWay;
-                }
-
-                std::vector<const JctCandidate*> accepted;
-                for (const JctCandidate* c : order) {
-                    if (!servedWay.empty() && c->fromWayId != servedWay) continue;
-                    bool ok = true;
-                    for (auto& f : jn.inFlight) {
-                        if (!movementsCompatible(c->fromWayId, c->movement, c->arrDirX, c->arrDirY, c->toWayId,
-                                                  f.fromWayId, f.movement, f.arrDirX, f.arrDirY, f.toWayId)) { ok = false; break; }
-                    }
-                    if (ok) for (const JctCandidate* other : accepted) {
-                        if (!movementsCompatible(c->fromWayId, c->movement, c->arrDirX, c->arrDirY, c->toWayId,
-                                                  other->fromWayId, other->movement, other->arrDirX, other->arrDirY, other->toWayId)) { ok = false; break; }
-                    }
-                    // The class-based table above said no - ask whether a
-                    // real look at everyone's actual position and closing
-                    // speed says it's genuinely safe anyway (see
-                    // visionGapIsSafe's own comment). Can only ADMIT a
-                    // crossing the table alone would have refused, never the
-                    // reverse - strictly additive to the existing baseline.
-                    if (!ok) ok = visionGapIsSafe(rg, vehicles, groups, jn, *c, accepted);
-                    if (!ok) continue;
-                    accepted.push_back(c);
-                    vehicles[c->vi].gate = 1;
-                    if (jn.signal.present) {
-                        auto dgIt = densityGranted.find(jidx);
-                        if (dgIt != densityGranted.end()) dgIt->second[c->fromWayId] = true;
-                    }
-                    // A live/GPS-tracked vehicle (see Vehicle::externallyTracked)
-                    // never actually advances through the junction edge in this
-                    // engine's own model (step 5 skips it entirely) - its gate=1
-                    // above is real and correctly reflects "this approach has
-                    // right of way", but reserving junction-edge capacity here
-                    // for a crossing that will never physically happen would
-                    // needlessly deny it to a real, currently-admitted movement.
-                    if (!vehicles[c->vi].externallyTracked) {
-                        jn.inFlight.push_back({simClock + c->lengthM / std::max(0.1, c->speedMps) + MIN_DISCHARGE_GAP_SEC,
-                                                c->fromWayId, c->movement, c->toWayId, c->arrDirX, c->arrDirY});
-                    }
+                    bool change = !next.empty() && (jn.densityWay.empty() || !jn.densityPending.empty()
+                                  || (!currentInUse && held >= DENSITY_MIN_GREEN_SEC) || held >= DENSITY_MAX_GREEN_SEC);
+                    if (!change) { jn.densityPending.clear(); continue; }
+                    if (traffic.clearOfOthers(j, next)) { jn.densityWay = next; jn.densitySince = simClock; jn.densityPending.clear(); }
+                    else jn.densityPending = next; // shown as yellow until the junction has emptied
                 }
             }
 
-            // Auto/Density mode's green queue-chain dot (rewritten from
-            // scratch 2026-09-02 - see vehicles.hpp's Vehicle::autoDotOn/
-            // autoDotSince): "the first car that starts waiting gets a green
-            // dot on top; any car that stops behind it gets its own green
-            // dot too, and so on down the chain." Only a lane group's FRONT
-            // vehicle is ever gated directly (see the candidate loop above);
-            // everyone else in that same group queues up behind it purely
-            // via ordinary IDM car-following, so simply checking "is this
-            // group's front vehicle red, and is THIS vehicle actually
-            // stopped" against every member of the group is exactly what
-            // makes the dot chain backward through a queue as it forms and
-            // forward again as it clears - no separate follower-tracking
-            // needed. Feeds NEXT tick's AutoWeightBoard submissions above,
-            // and is streamed to the frontend as each vehicle's own elapsed
-            // seconds (see buildStateJson's per-vehicle "aw" field).
-            for (auto& v : vehicles) if (v.active) v.autoDotOn = false;
-            if (signalMode == SignalMode::Density) {
-                for (auto& [laneKey, idxs] : groups) {
-                    if (idxs.empty()) continue;
-                    Vehicle& laneFront = vehicles[idxs.back()];
-                    if (laneFront.gate != 2 || laneFront.route[laneFront.routeIdx].isJunction || laneFront.routeIdx + 1 >= laneFront.route.size()) continue;
-                    const RouteStep& laneNext = laneFront.route[laneFront.routeIdx + 1];
-                    if (!laneNext.isJunction) continue;
-                    if (!rg.junctions[rg.junctionEdges[laneNext.edgeIndex].junctionIdx].signal.present) continue;
-                    for (int vi : idxs) {
-                        Vehicle& queuedVeh = vehicles[vi];
-                        if (queuedVeh.speed < 0.5) queuedVeh.autoDotOn = true;
-                    }
-                }
-            }
+            traffic.planJunctions(simClock, lightFor);
+            traffic.admit(simClock, lightFor);
+
             for (auto& v : vehicles) {
-                if (v.autoDotOn) { if (v.autoDotSince < 0) v.autoDotSince = simClock; }
-                else v.autoDotSince = -1;
+                bool queued = signalMode == SignalMode::Density && v.active && v.redAhead && v.nextJ && v.speed < 0.5 && v.nodeDist < 120.0;
+                if (queued && !v.autoDotOn) v.autoDotSince = simClock;
+                if (!queued) v.autoDotSince = -1;
+                v.autoDotOn = queued;
             }
 
-            // Merge-point awareness: if more than one current-edge group's
-            // front vehicle targets the SAME next-edge lane this tick (two
-            // lanes of one approach reconverging after a junction, or two
-            // junction movements sharing one destination lane), collect them
-            // here so step 4 below can gap them against EACH OTHER, not only
-            // against whatever already happens to occupy that lane. Without
-            // this, simultaneous convergers have no mutual awareness at all -
-            // each only checks the lane's pre-existing occupant (or nothing,
-            // if it's currently empty) - and can advance onto the same spot
-            // at the same time, which is exactly the vehicle-overlap seen at
-            // narrow merge points right after a junction. Excludes vehicles
-            // currently held at a red/lost-arbitration stop line (gate==2 -
-            // they aren't going anywhere near the merge point this tick).
-            std::unordered_map<uint64_t, std::vector<int>> mergeApproachers;
-            for (auto& [k, idxs] : groups) {
-                if (idxs.empty()) continue;
-                Vehicle& fv = vehicles[idxs.back()];
-                if (fv.gate == 2 || fv.routeIdx + 1 >= fv.route.size()) continue;
-                const RouteStep& nxt = fv.route[fv.routeIdx + 1];
-                int nxtLane = desiredLaneForStep(rg, fv.route, fv.routeIdx + 1);
-                mergeApproachers[edgeKey(nxt, nxtLane)].push_back(idxs.back());
-            }
+            // 4. Everyone looks, decides and presses a pedal.
+            traffic.drive(simClock, dt);
 
-            // 4. IDM acceleration for every active vehicle.
-            const double DELTA = 4.0;
-            for (auto& [k, idxs] : groups) {
-                for (size_t pos = 0; pos < idxs.size(); ++pos) {
-                    Vehicle& v = vehicles[idxs[pos]];
-                    // externallyTracked vehicles are GPS-driven, not
-                    // physics-integrated - see step 5 below, which skips them
-                    // entirely, so any accel computed here would never be
-                    // consumed anyway; skip outright rather than rely on that.
-                    if (v.externallyTracked) continue;
-                    const RouteStep& cur = v.route[v.routeIdx];
-                    double curLimit = cur.isJunction ? rg.junctionEdges[cur.edgeIndex].speedMps : rg.chainEdges[cur.edgeIndex].freeFlowSpeedMps;
-                    double v0 = std::max(0.5, std::min(v.maxSpeedMps, curLimit));
-                    double leaderGap = 0, leaderSpeed = 0;
-                    bool hasLeader = false;
-
-                    if (pos + 1 < idxs.size()) {
-                        Vehicle& lv = vehicles[idxs[pos + 1]];
-                        leaderGap = lv.distAlongEdge - lv.length - v.distAlongEdge;
-                        leaderSpeed = lv.speed;
-                        hasLeader = true;
-                    } else if (v.routeIdx + 1 < v.route.size()) {
-                        const RouteStep& nxt = v.route[v.routeIdx + 1];
-                        double nextLimit = nxt.isJunction ? rg.junctionEdges[nxt.edgeIndex].speedMps : rg.chainEdges[nxt.edgeIndex].freeFlowSpeedMps;
-                        if (v.gate == 2) {
-                            // Blocked (red / lost arbitration): a real
-                            // stationary obstacle - IDM's ordinary leader-
-                            // following naturally produces a full, held stop
-                            // here, which is exactly right. The obstacle is
-                            // placed STOP_LINE_SETBACK_M short of the edge's
-                            // true end (the pulled-back junction node) so the
-                            // vehicle holds before the intersection's visual
-                            // footprint rather than rendering/logically
-                            // inside it - see that constant's own comment.
-                            double stopBoundary = std::max(0.0, cur.length - STOP_LINE_SETBACK_M);
-                            leaderGap = stopBoundary - v.distAlongEdge;
-                            leaderSpeed = 0; hasLeader = true;
-                        } else {
-                            int nxtLane = desiredLaneForStep(rg, v.route, v.routeIdx + 1);
-                            uint64_t nextKey = edgeKey(nxt, nxtLane);
-                            // Unify "the real vehicle already on the next
-                            // edge/lane" and "every OTHER group's own front
-                            // vehicle also about to enter that SAME lane this
-                            // tick" (see mergeApproachers above) onto one
-                            // number line: 0 = the shared entry point,
-                            // negative = still short of it (still on the
-                            // current edge), positive = already past it. The
-                            // nearest entity strictly ahead on that line is
-                            // this vehicle's real leader for gap purposes.
-                            double myPos = -(cur.length - v.distAlongEdge);
-                            bool foundLeader = false;
-                            double bestPos = 0, bestLen = 0, bestSpeed = 0;
-                            auto git = groups.find(nextKey);
-                            if (git != groups.end() && !git->second.empty()) {
-                                Vehicle& rv = vehicles[git->second.front()];
-                                bestPos = rv.distAlongEdge; bestLen = rv.length; bestSpeed = rv.speed;
-                                foundLeader = true;
-                            }
-                            auto mit = mergeApproachers.find(nextKey);
-                            if (mit != mergeApproachers.end()) {
-                                for (int otherVi : mit->second) {
-                                    if (otherVi == idxs[pos]) continue;
-                                    Vehicle& ov = vehicles[otherVi];
-                                    const RouteStep& ocur = ov.route[ov.routeIdx];
-                                    double otherPos = -(ocur.length - ov.distAlongEdge);
-                                    if (otherPos <= myPos) continue; // not ahead of us toward the merge point
-                                    if (!foundLeader || otherPos < bestPos) {
-                                        bestPos = otherPos; bestLen = ov.length; bestSpeed = ov.speed;
-                                        foundLeader = true;
-                                    }
-                                }
-                            }
-                            if (foundLeader) {
-                                leaderGap = (bestPos - bestLen) - myPos;
-                                leaderSpeed = bestSpeed; hasLeader = true;
-                            } else if (nextLimit < v0) {
-                                // Anticipatory slowing for a slower segment
-                                // ahead with nothing actually queued there:
-                                // NOT modelled as an IDM leader (that
-                                // demands convergence toward a full stop at
-                                // the boundary, which is wrong when the
-                                // vehicle is meant to cruise through at
-                                // nextLimit, not stop there - an earlier
-                                // version of this file did exactly that and
-                                // deadlocked every vehicle just short of
-                                // every boundary). Simply retargeting v0
-                                // once within comfortable braking distance
-                                // lets the ordinary free-road IDM term glide
-                                // the speed down smoothly with no stopping
-                                // fixation, and resume normally once
-                                // routeIdx actually advances onto the new
-                                // edge's own limit.
-                                double distToBoundary = std::max(0.0, cur.length - v.distAlongEdge);
-                                double brakingDist = (v.speed > nextLimit) ? (v.speed * v.speed - nextLimit * nextLimit) / (2.0 * v.bComfort) : 0.0;
-                                double lookahead = std::max(brakingDist, nextLimit * 2.0);
-                                if (distToBoundary <= lookahead) v0 = nextLimit;
-                            }
+            // 5. Move.
+            for (auto& v : vehicles) {
+                if (!v.active || v.externallyTracked) continue; // a live vehicle only moves on a GPS fix
+                if (traffic.advance(v, simClock, dt)) {
+                    // End of route. A responding vehicle that has reached the
+                    // incident (phase 1) goes on to its own depot; reaching
+                    // that (phase 2), or any ordinary destination, ends the trip.
+                    if (v.emergency && v.emergencyPhase == 1) {
+                        v.incidentArrivalTime = simClock;
+                        auto hit = depotNodeByAmenityId.find(v.homeAmenityId);
+                        std::vector<RouteStep> toDepot;
+                        std::string err;
+                        if (hit != depotNodeByAmenityId.end()) toDepot = resolveRoute(rg, chg, rg.nodeId[stepToNode(rg, v.route.back())], hit->second, err);
+                        if (!toDepot.empty()) {
+                            v.distAlongEdge = v.route.back().length; // waits at the end of this step; moves on next tick
+                            v.route.insert(v.route.end(), toDepot.begin(), toDepot.end());
+                            v.emergencyPhase = 2;
                         }
+                    } else if (v.emergency && v.emergencyPhase == 2) {
+                        emergencyStats.count++;
+                        emergencyStats.sumResponseSec += std::max(0.0, v.incidentArrivalTime - v.dispatchTime);
+                        emergencyStats.sumTransportSec += std::max(0.0, simClock - v.incidentArrivalTime);
                     }
-
-                    double freeTerm = 1.0 - std::pow(v.speed / std::max(0.01, v0), DELTA);
-                    double accel;
-                    if (hasLeader) {
-                        double gap = std::max(0.1, leaderGap);
-                        double dv = v.speed - leaderSpeed;
-                        double sStar = v.minGap + std::max(0.0, v.speed * v.headwayT + (v.speed * dv) / (2 * std::sqrt(v.aMax * v.bComfort)));
-                        accel = v.aMax * (freeTerm - (sStar / gap) * (sStar / gap));
-                    } else {
-                        accel = v.aMax * freeTerm;
+                    if (v.routeIdx + 1 >= v.route.size()) {
+                        v.active = false; activeCount--; totalCompleted++;
+                        auto& ts = completedByType[v.vehicleType];
+                        ts.count++; ts.sumTripSec += simClock - v.spawnSimTime;
+                        continue;
                     }
-                    v.accel = std::max(-8.0, std::min(v.aMax, accel));
                 }
-            }
-
-            // 5. Integrate + edge transitions.
-            for (auto& v : vehicles) {
-                // externallyTracked vehicles skip physics/edge-transition
-                // entirely - their route is a synthetic 1-or-2-step snapshot
-                // of wherever the last GPS fix placed them (see
-                // liveVehicleRouteFromSnap), not something safe to advance
-                // through; position only ever changes on a fresh
-                // liveVehicleUpdate (see handleCommand).
-                if (!v.active || v.externallyTracked) continue;
-                v.speed = std::max(0.0, v.speed + v.accel * dt);
-                v.distAlongEdge += v.speed * dt;
-                if (v.speed < 0.5) v.waitTimeSec += dt;
-
-                // Stuck-vehicle tracking (>5s below near-zero speed) - see
-                // Vehicle::stoppedDurationSec/stuckCounted's own comment and
-                // buildStateJson's "stk"/stuckNow/stuckTotal reporting.
-                // stuckCounted latches so totalStuckVehicles counts distinct
-                // vehicles, not repeated stop/go episodes at the same light.
-                // The first time a vehicle crosses the threshold, it's also
-                // made eligible for an immediate reroute attempt below (step
-                // 5.6) rather than waiting for its regular ~30s cadence -
-                // "re-evaluate the path when getting stuck", throttled by its
-                // own nextStuckRerouteAt so a vehicle stuck with genuinely no
-                // better alternative doesn't retry every single tick.
+                // Stuck = under 0.5 m/s for over 5 s. The first time, the driver
+                // looks for another way round at once (step 5.6).
                 if (v.speed < 0.5) {
+                    v.waitTimeSec += dt;
                     v.stoppedDurationSec += dt;
                     if (!v.stuckCounted && v.stoppedDurationSec > 5.0) {
                         v.stuckCounted = true;
@@ -2304,128 +1707,7 @@ int main(int argc, char** argv) {
                             v.nextStuckRerouteAt = simClock + 15.0;
                         }
                     }
-                } else {
-                    v.stoppedDurationSec = 0.0;
-                }
-
-                size_t startRouteIdx = v.routeIdx;
-                while (v.active && v.distAlongEdge >= v.route[v.routeIdx].length) {
-                    const RouteStep& cur = v.route[v.routeIdx];
-                    if (v.routeIdx + 1 >= v.route.size()) {
-                        // Emergency dispatch (see handleCommand's
-                        // triggerEmergency/dispatchIncident): reaching the
-                        // end of the incident-bound leg (phase 1) hands off
-                        // to a fresh leg toward the vehicle's own home depot
-                        // (hospital for an ambulance, station for a
-                        // firetruck/police car) instead of ending the trip -
-                        // reaching the end of THAT leg (phase 2), or a plain
-                        // non-emergency trip, ends it exactly as before.
-                        if (v.emergency && v.emergencyPhase == 1) {
-                            v.incidentArrivalTime = simClock;
-                            auto hit = depotNodeByAmenityId.find(v.homeAmenityId);
-                            std::vector<RouteStep> toDepot;
-                            if (hit != depotNodeByAmenityId.end()) {
-                                std::string err;
-                                toDepot = resolveRoute(rg, chg, rg.nodeId[stepToNode(rg, cur)], hit->second, err);
-                            }
-                            if (!toDepot.empty()) {
-                                v.route = std::move(toDepot);
-                                v.routeIdx = 0; v.distAlongEdge = 0;
-                                v.lane = desiredLaneForStep(rg, v.route, 0);
-                                v.emergencyPhase = 2;
-                                break;
-                            }
-                            // No known home depot, or routing to it failed -
-                            // fall through and end the trip like an ordinary
-                            // completion, below.
-                        }
-                        if (v.emergency && v.emergencyPhase == 2) {
-                            emergencyStats.count++;
-                            emergencyStats.sumResponseSec += std::max(0.0, v.incidentArrivalTime - v.dispatchTime);
-                            emergencyStats.sumTransportSec += std::max(0.0, simClock - v.incidentArrivalTime);
-                        }
-                        v.active = false; activeCount--; totalCompleted++;
-                        double tripSec = simClock - v.spawnSimTime;
-                        auto& ts = completedByType[v.vehicleType];
-                        ts.count++; ts.sumTripSec += tripSec;
-                        break;
-                    }
-                    const RouteStep& nxt = v.route[v.routeIdx + 1];
-                    if (nxt.isJunction) {
-                        bool gateOk;
-                        if (v.routeIdx == startRouteIdx) {
-                            gateOk = (v.gate == 1);
-                        } else {
-                            // A second junction reached within the same tick
-                            // (only possible via a very short chain edge) -
-                            // re-check a signal fresh (pure function of
-                            // simClock); stay conservative/closed for an
-                            // unsignalized one rather than bypass arbitration.
-                            const JunctionEdge& je2 = rg.junctionEdges[nxt.edgeIndex];
-                            const JunctionInfo& jn2 = rg.junctions[je2.junctionIdx];
-                            gateOk = jn2.signal.present && signalMode == SignalMode::Default &&
-                                     computeLampColor(jn2.signal, rg.nodeId[jn2.primaryNodeIdx], rg.redlightGroups, je2.fromWayId, je2.movement, simClock) == "green";
-                        }
-                        if (gateOk) {
-                            // A granted movement only means arbitration
-                            // considers this approach clear to enter - it
-                            // says nothing about whether the junction edge
-                            // ITSELF still has room. Vehicles from the SAME
-                            // approach are always "compatible" with each
-                            // other (movementsCompatible's rule 1), so
-                            // nothing else here limits how many can be
-                            // in-flight together on what's sometimes a very
-                            // short crossing - without this, a short junction
-                            // edge could keep accepting same-approach
-                            // vehicles faster than the far end can drain
-                            // them, stacking several on top of each other
-                            // with no physical room to space out. Same
-                            // treatment as the chain-to-chain check below.
-                            auto git = groups.find(edgeKey(nxt, 0));
-                            if (git != groups.end() && !git->second.empty()) {
-                                Vehicle& rv = vehicles[git->second.front()];
-                                if (rv.distAlongEdge - rv.length < v.length + v.minGap) gateOk = false;
-                            }
-                        }
-                        if (!gateOk) { v.distAlongEdge = cur.length; break; }
-                    } else {
-                        // Hard capacity check for an ordinary chain-to-chain
-                        // transition. Step 4's IDM lookahead already tries to
-                        // decelerate a vehicle toward a stop when the next
-                        // lane is already occupied, but that's advisory only
-                        // - nothing previously stopped a vehicle with enough
-                        // residual speed (or simply a slightly-too-small
-                        // computed gap) from crossing into an already-packed
-                        // lane anyway, once distAlongEdge reached cur.length.
-                        // Repeated many times under sustained heavy load,
-                        // that let vehicles silently stack far closer than
-                        // any real gap - the severe same-point overlap seen
-                        // on this map's busiest chain edges. A junction's red
-                        // light already hard-blocks entry the same way (see
-                        // gateOk above); a plain lane deserves the same floor
-                        // instead of relying on braking alone to always be
-                        // enough.
-                        int nxtLane = desiredLaneForStep(rg, v.route, v.routeIdx + 1);
-                        auto git = groups.find(edgeKey(nxt, nxtLane));
-                        if (git != groups.end() && !git->second.empty()) {
-                            Vehicle& rv = vehicles[git->second.front()];
-                            if (rv.distAlongEdge - rv.length < v.length + v.minGap) {
-                                v.distAlongEdge = cur.length;
-                                break;
-                            }
-                        }
-                    }
-                    double overshoot = v.distAlongEdge - cur.length;
-                    // Reservation bookkeeping for the NEXT unsignalized
-                    // junction this vehicle reaches already lives in
-                    // JunctionInfo::inFlight, populated the moment
-                    // arbitration granted gate==1 (see step 3) rather than
-                    // here at physical entry - nothing further to record.
-                    if (nxt.isJunction) v.arrivalAtStopLineTime = -1;
-                    v.routeIdx++;
-                    if (!nxt.isJunction) v.lane = desiredLaneForStep(rg, v.route, v.routeIdx);
-                    v.distAlongEdge = overshoot;
-                }
+                } else v.stoppedDurationSec = 0.0;
             }
 
             // 5.6. Live-traffic rerouting ("the CH path is a suggestion, not
@@ -2461,6 +1743,7 @@ int main(int argc, char** argv) {
                 if (v.route[v.routeIdx].isJunction) continue;
                 if (v.routeIdx + 1 >= v.route.size()) continue;
                 if (simClock < v.nextRerouteAt) continue;
+                if (v.admitted || v.overtaking) continue; // committed to this manoeuvre
                 v.nextRerouteAt = simClock + 30.0;
                 std::string fromNodeId = rg.nodeId[stepToNode(rg, v.route[v.routeIdx])];
                 if (fromNodeId == v.destNodeId) continue;
@@ -2484,6 +1767,11 @@ int main(int argc, char** argv) {
                 for (auto& [ty, ts] : completedByType) { allCount += ts.count; allSum += ts.sumTripSec; }
                 auto ambIt = completedByType.find("ambulance");
                 double avgAmbTrip = (ambIt != completedByType.end() && ambIt->second.count) ? ambIt->second.sumTripSec / ambIt->second.count : 0.0;
+                std::string checkSummary;
+                if (headless) {
+                    auto c = traffic.check();
+                    checkSummary = " overlaps=" + std::to_string(c.overlaps) + " multiLane=" + std::to_string(c.multiLane) + " abreast=" + std::to_string(c.abreast);
+                }
                 std::cerr << "[sim t=" << std::fixed << std::setprecision(1) << simClock << "s] active=" << nActive
                           << " spawned=" << totalSpawned << "/" << trips.size() << " completed=" << totalCompleted
                           << " avgSpeed=" << (nActive ? (sumSpeed / nActive) * 3.6 : 0.0) << "km/h"
@@ -2493,6 +1781,8 @@ int main(int argc, char** argv) {
                           << " avgResponse=" << (emergencyStats.count ? emergencyStats.sumResponseSec / emergencyStats.count : 0.0) << "s"
                           << " avgTransport=" << (emergencyStats.count ? emergencyStats.sumTransportSec / emergencyStats.count : 0.0) << "s"
                           << " failedRoutes=" << totalFailedRoute
+                          << " laneChanges=" << traffic.laneChanges << " overtakes=" << traffic.overtakes
+                          << " viaOncoming=" << traffic.oncomingOvertakes << " redEntries=" << traffic.redEntries << checkSummary
                           << (headless ? "" : (" wsClients=" + std::to_string(server.clientCount()))) << "\n";
             }
             if (trackId >= 0 && simClock >= nextTrackAt) {
@@ -2536,7 +1826,7 @@ int main(int argc, char** argv) {
             // that anyway).
             if (!headless) {
                 server.broadcast(buildStateJson(simClock, vehicles, rg, totalSpawned, totalCompleted, trips.size(), signalMode,
-                                                 redlights, autoWeights, densityGranted, completedByType, emergencyStats, totalStuckVehicles, simMode));
+                                                 redlights, autoWeights, completedByType, emergencyStats, totalStuckVehicles, simMode));
                 double elapsed = std::chrono::duration<double>(Clock::now() - tickWallStart).count();
                 if (elapsed < dt) std::this_thread::sleep_for(std::chrono::duration<double>(dt - elapsed));
             }
@@ -2548,7 +1838,7 @@ int main(int argc, char** argv) {
         // instead of only when someone happened to click Stop.
         if (!headless) {
             server.broadcast(buildStateJson(simClock, vehicles, rg, totalSpawned, totalCompleted, trips.size(), signalMode,
-                                             redlights, autoWeights, densityGranted, completedByType, emergencyStats, totalStuckVehicles, simMode, /*isFinal=*/true));
+                                             redlights, autoWeights, completedByType, emergencyStats, totalStuckVehicles, simMode, /*isFinal=*/true));
         }
         if (!headless) std::cerr << "[sim] stopping (t=" << simClock << "s, stopRequested=" << stopRequested << ")\n";
 
@@ -2561,6 +1851,36 @@ int main(int argc, char** argv) {
             for (auto& v : vehicles) if (v.active && v.stoppedDurationSec > 5.0) stuckNowFinal++;
             std::cerr << "  stuck vehicles: " << totalStuckVehicles << " ever stuck >5s during the run, "
                       << stuckNowFinal << " stuck right now\n";
+        }
+        if (headless) { // what the head of every long jam is waiting for
+            static const char* ACT[] = {"cruising", "following", "red light", "giving way", "crossing", "changing lane", "overtaking", "no room ahead", "making way"};
+            std::map<std::string, int> why;
+            std::map<int, int> roots; // vehicle at the root of a jam -> how many wait behind it
+            for (size_t i = 0; i < vehicles.size(); ++i) {
+                if (!vehicles[i].active || vehicles[i].stoppedDurationSec < 60) continue;
+                why[ACT[(int)vehicles[i].act]]++;
+                std::vector<int> chain;
+                int at = (int)i;
+                while (at >= 0 && vehicles[at].active && vehicles[at].stoppedDurationSec > 20 && std::find(chain.begin(), chain.end(), at) == chain.end()
+                       && (chain.empty() || vehicles[chain.back()].act != Act::RedLight)) { chain.push_back(at); at = vehicles[at].heldBy; }
+                auto loop = std::find(chain.begin(), chain.end(), at);
+                roots[loop != chain.end() ? *std::min_element(loop, chain.end()) : chain.back()]++;
+            }
+            for (auto& [root, waiting] : roots) {
+                if (waiting < 2 && vehicles[root].act == Act::RedLight) continue;
+                std::cerr << "  jam of " << waiting << ":";
+                int at = root;
+                for (int n = 0; n < 5 && at >= 0; ++n) {
+                    const Vehicle& v = vehicles[at];
+                    std::cerr << " [#" << v.id << " " << v.vehicleType << " " << ACT[(int)v.act] << (v.route[v.routeIdx].isJunction ? " in junction" : " on road")
+                              << (v.overtaking ? " OVERTAKING" : "") << " stopped=" << (int)v.stoppedDurationSec << " lat=" << v.lat << ">" << v.latTarget << " node=" << v.nodeDist
+                              << " adm=" << v.admitted << " at=" << v.cx << "," << v.cy << " h=" << v.heading << "]";
+                    at = v.heldBy;
+                    if (at == root) { std::cerr << " <- loop"; break; }
+                }
+                std::cerr << "\n";
+            }
+            for (auto& [k, n] : why) std::cerr << "  stopped over 60 s, " << k << ": " << n << "\n";
         }
         for (auto& [ty, ts] : completedByType)
             std::cerr << "  " << ty << ": " << ts.count << " completed, avg trip " << (ts.count ? ts.sumTripSec / ts.count : 0.0) << "s\n";

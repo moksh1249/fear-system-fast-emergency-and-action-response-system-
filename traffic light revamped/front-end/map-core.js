@@ -1870,6 +1870,13 @@ function isUturnNode(nodeId) {
   return !!(n && n.tags && isYes(n.tags.uturn));
 }
 
+// Small two-way roads have only a painted centre line, which drivers may cross
+// to overtake: drawn dotted. Same rule as isMinorRoad() in the engine's
+// backend/sim/road_graph.hpp.
+function centreLineCrossable(way) {
+  return ["residential", "service", "living_street", "unclassified"].includes(way.tags.highway) && !isYes(way.tags.oneway);
+}
+
 function drawLaneDecorations(way, screenPts, totalWidth, startNodeId, endNodeId) {
   const lanes = parseInt(way.tags.lanes, 10);
   if (!lanes || lanes < 2) return;
@@ -1895,9 +1902,11 @@ function drawLaneDecorations(way, screenPts, totalWidth, startNodeId, endNodeId)
     const dividerPts = trimPolylineEnds(screenPts, startGap, endGap);
     if (dividerPts.length >= 2) {
       ctx.save();
-      ctx.setLineDash([]);
+      const dotted = centreLineCrossable(way);
+      ctx.setLineDash(dotted ? [0.1, 5] : []);
+      if (dotted) ctx.lineCap = "round";
       ctx.strokeStyle = "#4a4458";
-      ctx.lineWidth = 1.4;
+      ctx.lineWidth = dotted ? 2 : 1.4;
       strokeOffsetPath(dividerPts, way.curve, 0);
       ctx.restore();
     }

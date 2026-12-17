@@ -66,6 +66,27 @@ static std::vector<ChSeed> plainNodeSeeds(const ChGraph& chg, const std::string&
     return seeds;
 }
 
+// A shortest path may cross one junction as two hops (arm A to B, then B to
+// C) because the costs tie or the second turn looks cheaper. Nobody drives
+// that: they would stop in the middle for the light they just passed. Joins
+// such hops into the one direct crossing.
+static void joinJunctionHops(const RoadGraph& rg, std::vector<RouteStep>& steps) {
+    std::vector<RouteStep> out;
+    for (const RouteStep& s : steps) {
+        if (!out.empty() && s.isJunction && out.back().isJunction
+            && rg.junctionEdges[s.edgeIndex].junctionIdx == rg.junctionEdges[out.back().edgeIndex].junctionIdx) {
+            int from = rg.junctionEdges[out.back().edgeIndex].from, to = rg.junctionEdges[s.edgeIndex].to;
+            out.pop_back();
+            if (from == to) continue;
+            for (const OutEdgeRef& oe : rg.outAdj[from])
+                if (oe.isJunction && rg.junctionEdges[oe.index].to == to) { out.push_back({true, oe.index, rg.junctionEdges[oe.index].lengthM}); break; }
+            continue;
+        }
+        out.push_back(s);
+    }
+    steps = std::move(out);
+}
+
 // Route computation via the existing CH query engine, run in-process (never
 // shells out - that wouldn't scale to spawning up to 10k vehicles). Used for
 // a vehicle's initial spawn-time route and for emergency-dispatch splicing
@@ -108,6 +129,7 @@ static std::vector<RouteStep> resolveRoute(const RoadGraph& rg, const ChGraph& c
         }
         if (!found) { err = "CH path hop not resolvable in road graph (" + rg.nodeId[u] + " -> " + rg.nodeId[v] + ")"; return {}; }
     }
+    joinJunctionHops(rg, steps);
     return steps;
 }
 
@@ -192,6 +214,7 @@ static std::vector<RouteStep> liveWeightedRoute(const RoadGraph& rg, const std::
         steps.push_back({oe.isJunction, oe.index, len});
     }
     std::reverse(steps.begin(), steps.end());
+    joinJunctionHops(rg, steps);
     return steps;
 }
 
@@ -216,15 +239,9 @@ static std::string nearestRoutableNodeId(const RoadGraph& rg, double x, double y
 
 // ---------------------------------------------------------------------------
 // Live-vehicle GPS -> road-graph snap (see sim_engine.cpp's handleCommand
-// liveVehicleUpdate). Engine-internal vehicle position is a plain centerline
-// lerp between an edge's from/to node (see vehicleWorldPosition above - no
-// carriageway/lane lateral offset, that's a rendering-only concern), so
-// snapping a projected GPS point against those same raw node coordinates
-// keeps a live vehicle self-consistent with how its position is read back
-// out every tick. Always resolves to lane 0 regardless of which lane the fix
-// nominally falls in - ordinary consumer GPS accuracy (commonly 3-5m+)
-// cannot reliably distinguish which of a ~3m-wide lane a fix is actually in,
-// so pretending otherwise would be false precision, not a real improvement.
+// liveVehicleUpdate). The snapped vehicle is placed in the middle of its own
+// carriageway: consumer GPS (commonly 3-5m+) cannot tell which ~3m lane it is
+// in, so pretending otherwise would be false precision.
 // A plain O(edges) scan, same reasoning as nearestRoutableNodeId above: this
 // only runs once per incoming GPS fix (a few times a minute per vehicle at
 // most), never a per-tick hot path.
@@ -234,7 +251,7 @@ struct EdgeSnap {
     bool found = false;
     bool isJunction = false;
     int edgeIndex = -1;
-    double distAlongEdge = 0.0;
+    double distAlongEdge = 0.0;       // of the FRONT bumper
     double offRoadM = 1e30; // straight-line distance from the point to the snapped edge
 };
 
@@ -285,19 +302,11 @@ static EdgeSnap nearestEdgeSnap(const RoadGraph& rg, double x, double y, const d
 }
 
 // Builds a live vehicle's synthetic "route" from a fresh GPS snap: always the
-// snapped edge itself (routeIdx 0), PLUS, only when that edge's end node
-// leads directly into a junction edge, one more lookahead step for it (never
-// traversed - see Vehicle::externallyTracked's own comment, step 5 in
-// sim_engine.cpp's main loop skips integration/edge-transition for these
-// vehicles entirely). That second step is what lets a live vehicle
-// participate in the SAME routeIdx+1-lookahead code every ordinary vehicle's
-// junction gating/Density-mode weight already uses (see redlights.hpp/
-// sim_engine.cpp's main loop step 3) - without it, a live vehicle parked at a
-// red light would be invisible to that logic. When the node fans out into
-// several junction-edge movements, "through" is preferred (this map's modal
-// movement, and lane 0's own semantics - see desiredLaneForStep) since real
-// GPS+heading alone can't know a driver's actual turn intent; this is a
-// documented simplification, not a solvable ambiguity.
+// snapped edge itself, plus the junction crossing it leads into, if any. The
+// vehicle never drives along it (see Vehicle::externallyTracked); the second
+// step is what lets a live vehicle waiting at a light count towards that
+// approach. GPS cannot tell which way the driver means to turn, so straight
+// on is assumed.
 static std::vector<RouteStep> liveVehicleRouteFromSnap(const RoadGraph& rg, const EdgeSnap& snap) {
     std::vector<RouteStep> route;
     if (!snap.found) return route;
@@ -318,50 +327,10 @@ static std::vector<RouteStep> liveVehicleRouteFromSnap(const RoadGraph& rg, cons
     return route;
 }
 
-// Which of an edge's (at most 2, see simLaneCount) simulated lanes a vehicle
-// should use while travelling it, chosen by peeking at the movement of the
-// junction it leads to: lane 0 (the outer/curb lane in this left-hand-
-// traffic map) carries "through" - straight and the non-crossing left turn,
-// which classifyMovement bundles into "through" - while lane 1 (inner,
-// nearer the road's centreline) carries "right" and "uturn", the two
-// movements that cross oncoming traffic. This is what lets a u-turning
-// vehicle queue without blocking a following through vehicle on a 2-lane
-// approach (see the lane-changing section below) and lets the two lanes
-// render/queue side-by-side at independent speeds instead of single-file.
-// Single-lane edges always use lane 0 - nothing to choose between.
-//
-// Looks ahead past stepIdx through every remaining CONSECUTIVE chain-edge
-// step of the same road segment/approach (a way with intermediate shape
-// nodes becomes several short chain edges in a row before the junction edge
-// that actually crosses the intersection - see road_graph.hpp's file
-// header's RoadGraph topology note) to find the junction that ends it,
-// rather than only ever peeking one step ahead. Peeking only one step used
-// to mean a vehicle only discovered it needed the crossing lane once it was
-// already on that final, short pulled-back stub right at the junction - a
-// real driver picks the correct lane for their turn from the START of the
-// approach, well before reaching the intersection, not in the last couple
-// of metres. A route that ends mid-way through this segment (its
-// destination) has no junction to prepare for, so it's left in lane 0 like
-// a plain through movement.
-static int desiredLaneForStep(const RoadGraph& rg, const std::vector<RouteStep>& route, size_t stepIdx) {
-    if (stepIdx >= route.size() || route[stepIdx].isJunction) return 0;
-    const ChainEdge& ce = rg.chainEdges[route[stepIdx].edgeIndex];
-    if (simLaneCount(ce) < 2) return 0;
-    size_t k = stepIdx + 1;
-    while (k < route.size() && !route[k].isJunction) ++k;
-    if (k >= route.size()) return 0;
-    const std::string& movement = rg.junctionEdges[route[k].edgeIndex].movement;
-    return movement == "through" ? 0 : 1;
-}
-
 struct TypeProfile { double aMax, bComfort, headwayT, minGap; };
 
-// Deliberately tighter than a textbook-cautious IDM parameter set (real
-// driving-model papers commonly use headwayT ~1.5-2.0s, minGap ~2-3m) - the
-// project asked for "a bit selfish" drivers that don't yield more than they
-// have to, specifically so congestion that shows up ANYWAY (despite this
-// tighter following) is a stronger signal that a location genuinely needs a
-// traffic light rather than just needing more cautious simulated drivers.
+// What the VEHICLE can do, for an average driver. The driver's own character
+// (DriverProfile below) then stretches or tightens every one of these.
 static const TypeProfile& profileFor(const std::string& type) {
     static const std::unordered_map<std::string, TypeProfile> table = {
         {"car", {2.8, 3.0, 1.0, 1.5}},
@@ -397,6 +366,7 @@ struct TripSpec {
     // Present only for the frontend's click-a-vehicle-to-inspect detail
     // panel (see sim_engine.cpp's buildVehicleInfoJson) - never consumed by
     // the physics/routing here, so no default beyond "field absent" matters.
+    double aggressiveness = -1.0, calmness = -1.0; // 0..1, optional; derived from the trip when absent - see makeDriver
     double height = -1.0, weightKg = -1.0, driverAge = -1.0, responseTimeSec = -1.0;
     std::string homeAmenityId, homeDepotName; // empty = not an emergency-capable type / no depot assigned
 };
@@ -419,6 +389,8 @@ static std::vector<TripSpec> loadTrips(const JsonValue& root) {
         t.height = v.num("height").value_or(-1.0);
         t.weightKg = v.num("weightKg").value_or(-1.0);
         t.driverAge = v.num("driverAge").value_or(-1.0);
+        t.aggressiveness = v.num("aggressiveness").value_or(-1.0);
+        t.calmness = v.num("calmness").value_or(-1.0);
         t.responseTimeSec = v.num("responseTimeSec").value_or(-1.0);
         t.homeAmenityId = v.str("homeAmenityId").value_or("");
         t.homeDepotName = v.str("homeDepotName").value_or("");
@@ -427,14 +399,66 @@ static std::vector<TripSpec> loadTrips(const JsonValue& root) {
     return out;
 }
 
-// A vehicle wider than this can't meaningfully share a 2-lane road side by
-// side with another vehicle - it (and anyone considering a lane change
-// beside it) should treat it as occupying the full road, not just one lane.
-// Driven by the vehicle's own generated width (see generate_vehicles.py),
-// not a hardcoded vehicleType list, so it falls directly out of each
-// vehicle's actual hitbox rather than a separate parallel rule.
-static constexpr double WIDE_VEHICLE_THRESHOLD_M = 2.15;
-static bool isWideVehicle(double width) { return width > WIDE_VEHICLE_THRESHOLD_M; }
+// ---------------------------------------------------------------------------
+// Who is driving. Two independent traits describe every driver for the whole
+// trip, and everything else about their behaviour follows from them:
+//
+//   aggressiveness - how hard they push: speed, following distance, size of
+//     gap they accept, how small an advantage is worth a lane change.
+//   calmness - how well they cope with delay: an uncalm driver's frustration
+//     grows while held up and makes them act more aggressively until traffic
+//     flows again; a calm driver also lets others merge.
+//
+// Seeded from the trip id, so the same trip always has the same driver.
+// ---------------------------------------------------------------------------
+struct DriverProfile {
+    double aggressiveness = 0.5, calmness = 0.5;
+    double speedFactor = 1.0;       // of the speed limit
+    double visionRangeM = 80.0;     // how far ahead they take traffic in
+    double visionHalfAngle = 1.05;  // half the visual cone while driving, radians
+    double reactionSec = 1.0;       // moving off after a light or gap opens
+    double laneBias = 0.0;          // habitual position within the lane, -1..1
+};
+
+static double hash01(uint32_t id, uint32_t salt) {
+    uint32_t h = id * 2654435761u ^ (salt * 0x9E3779B9u + 0x7F4A7C15u);
+    h ^= h >> 16; h *= 0x85EBCA6Bu; h ^= h >> 13; h *= 0xC2B2AE35u; h ^= h >> 16;
+    return h / 4294967295.0;
+}
+
+static DriverProfile makeDriver(const TripSpec& t) {
+    auto clamp01 = [](double v) { return std::max(0.0, std::min(1.0, v)); };
+    auto bell = [&](uint32_t salt) { return (hash01(t.id, salt) + hash01(t.id, salt + 1) + hash01(t.id, salt + 2)) / 3.0; }; // 0..1, mean 0.5
+    double mean = 0.5;
+    if (t.vehicleType == "motorcycle") mean = 0.62;
+    else if (t.vehicleType == "bus" || t.vehicleType == "truck") mean = 0.38;
+    else if (isEmergencyCapable(t.vehicleType)) mean = 0.6;
+    if (t.driverAge > 0) mean += std::max(-0.15, std::min(0.12, (38.0 - t.driverAge) * 0.006)); // younger drivers push harder on average
+    DriverProfile d;
+    d.aggressiveness = t.aggressiveness >= 0 ? clamp01(t.aggressiveness) : clamp01(mean + (bell(1) - 0.5) * 1.5);
+    d.calmness = t.calmness >= 0 ? clamp01(t.calmness) : clamp01(0.55 + (bell(11) - 0.5) * 1.6 - 0.3 * (d.aggressiveness - 0.5));
+    d.speedFactor = 0.84 + 0.30 * d.aggressiveness + 0.06 * (hash01(t.id, 21) - 0.5);
+    if (t.vehicleType == "bus" || t.vehicleType == "truck") d.speedFactor *= 0.85;
+    d.visionRangeM = 65.0 + 50.0 * hash01(t.id, 22);
+    d.visionHalfAngle = 0.95 + 0.25 * hash01(t.id, 23);
+    d.reactionSec = t.responseTimeSec > 0 ? std::max(0.4, std::min(2.0, t.responseTimeSec)) : 1.3 - 0.6 * d.aggressiveness;
+    d.laneBias = 2.0 * hash01(t.id, 24) - 1.0;
+    return d;
+}
+
+// What a driver is doing right now, for the map's vehicle panel.
+enum class Act { Cruising, Following, RedLight, GivingWay, Crossing, ChangingLane, Overtaking, NoRoomAhead, MakingWay };
+
+// One trip through one junction: the curve driven and how far along it the
+// front bumper is. `prog` keeps counting after the front has left, until the
+// tail has cleared too.
+struct Crossing {
+    bool valid = false;
+    size_t idx = 0;        // route step
+    int junction = -1, edge = -1;
+    JPath path;
+    double latIn = 0, latOut = 0, prog = 0, enteredAt = 0;
+};
 
 struct Vehicle {
     int id = -1;
@@ -443,8 +467,33 @@ struct Vehicle {
     double aMax = 2.5, bComfort = 3.0, headwayT = 1.4, minGap = 2.0;
     std::vector<RouteStep> route;
     size_t routeIdx = 0;
-    int lane = 0; // which of the current chain edge's (at most 2) lanes - see desiredLaneForStep
-    double nextLaneEvalAt = 0.0; // throttles discretionary lane-change checks - see the main loop's step 1.5
+    DriverProfile driver;
+    double frustration = 0.0;         // 0..1, builds up while held back - see DriverProfile
+    Act act = Act::Cruising;
+    int heldBy = -1;                  // vehicle that made the driver give way, for diagnostics
+
+    // Position across the road: metres from the centre of this direction's
+    // carriageway, + = left. Moves continuously towards latTarget.
+    double lat = 0.0, latTarget = 0.0, latVel = 0.0;
+    double nextLaneEvalAt = 0.0;      // next time the driver reconsiders their position
+    int blinker = 0;                  // +1 left, -1 right while moving across
+    bool overtaking = false;          // out on the oncoming side
+    bool headOn = false;              // stopped by somebody coming the other way
+    int overtakeVi = -1;
+    double wedged = 0.0;              // seconds spent face to face with somebody who cannot move either
+    Crossing cross[2];                // [0] latest junction, [1] the one before (its tail may still be in it)
+
+    // Next junction ahead, refreshed every tick (see TrafficModel::planJunctions)
+    size_t nextJ = 0;                 // route step, 0 = none near
+    double nodeDist = 1e9, stopDist = 1e9; // front bumper to the junction node / stop line
+    JPath plan; double planOut = 0.0; // intended path through it
+    bool admitted = false;            // has the right to cross
+    double goAt = 0.0;                // reaction delay after being admitted
+    double junctionSpeed = 1e9;
+    bool redAhead = false;
+
+    // World placement, refreshed every tick: front and rear bumper, centre.
+    double fx = 0, fy = 0, rx = 0, ry = 0, cx = 0, cy = 0, heading = 0;
     double distAlongEdge = 0.0;
     double speed = 0.0;
     double accel = 0.0;
@@ -452,7 +501,6 @@ struct Vehicle {
     double spawnSimTime = 0.0;
     double waitTimeSec = 0.0;
     double arrivalAtStopLineTime = -1.0;
-    int gate = 0; // 0 = n/a this tick, 1 = open, 2 = closed - only meaningful for an edge-group's front vehicle
 
     // Emergency dispatch ("emergency state" toggle, set by either a manual
     // triggerEmergency or an auto dispatchIncident - see sim_engine.cpp's
@@ -469,14 +517,9 @@ struct Vehicle {
     double dispatchTime = -1.0, incidentArrivalTime = -1.0;
     std::string homeAmenityId; // copied from TripSpec at spawn - depot lookup for the phase 1->2 handoff
 
-    // Auto/Density mode's green-dot queue-chain state (rewritten from
-    // scratch 2026-09-02 - see redlights.hpp's AutoWeightBoard and
-    // sim_engine.cpp's main loop for where this gets set): the first vehicle
-    // stopped at a red light, and every vehicle that stops behind it, each
-    // get their OWN autoDotOn/autoDotSince - autoDotSince is when THIS
-    // vehicle personally started queuing, not the front vehicle's time, so
-    // each dot's age (and the weight it contributes to its approach) is its
-    // own. Not meaningful outside Auto/Density mode.
+    // Auto/Density mode's queue dot: on while stopped in a queue for a light
+    // that is not green for this approach; autoDotSince is when THIS vehicle
+    // started queuing. Feeds AutoWeightBoard.
     bool autoDotOn = false;
     double autoDotSince = -1.0;
 
@@ -503,208 +546,11 @@ struct Vehicle {
     double stoppedDurationSec = 0.0;
     bool stuckCounted = false;
 
-    // Live-tracked ("real") vehicle support - see sim_engine.cpp's
-    // handleCommand liveVehicleUpdate/liveVehicleRemove and the main loop's
-    // per-step guards. externallyTracked vehicles occupy a reserved tail
-    // slice of the `vehicles` vector (never touched by the ordinary
-    // trip-spawn path - see main()'s MAX_LIVE_VEHICLES) and skip every
-    // physics/routing mutation step (IDM acceleration, lane-changing,
-    // integration/edge-transition, live rerouting) - their route/lane/
-    // distAlongEdge are instead set directly, each time a fresh GPS fix
-    // arrives, by snapping onto the road graph (see nearestEdgeSnap below).
-    // They still flow through grouping and junction gating/arbitration
-    // completely normally (those only ever READ route/lane/distAlongEdge/
-    // gate - see liveVehicleRouteFromSnap's own comment for why a 2-step
-    // route is built instead of a bare 1-step one), which is what lets
-    // Density mode's queue weight and ordinary signal gating genuinely react
-    // to a real vehicle's presence, not just a decorative map pin.
+    // Live-tracked ("real") vehicle: position only ever comes from GPS fixes
+    // (handleCommand's liveVehicleUpdate), never from the driver model. Other
+    // drivers and density signals still see and react to it.
     bool externallyTracked = false;
     std::string externalVehicleId;
     double lastReportedLat = 0.0, lastReportedLon = 0.0;
     double lastGpsUpdateSimTime = -1e18;
 };
-
-// Junction-edge groups ignore lane (vehicles aren't lane-differentiated once
-// inside the junction box - see desiredLaneForStep's own doc comment), so
-// `lane` is masked out whenever s.isJunction; the default lane=0 keeps every
-// pre-existing junction-edge lookup site compiling unchanged.
-static uint64_t edgeKey(const RouteStep& s, int lane = 0) {
-    uint64_t l = s.isJunction ? 0 : (uint32_t)std::max(0, lane);
-    return ((uint64_t)(s.isJunction ? 1 : 0) << 40) | (l << 32) | (uint32_t)s.edgeIndex;
-}
-
-// ---------------------------------------------------------------------------
-// Discretionary lane changing (overtaking) - a chain edge with 2 simulated
-// lanes is no longer a one-way commitment made once at edge entry
-// (desiredLaneForStep still decides the lane REQUIRED to make the upcoming
-// turn, but a vehicle may now drift into the other lane mid-edge to get
-// around a slower leader, then merge back in time for its turn). Run once
-// per tick, before grouping (see sim_engine.cpp's main loop step 1.5), on a
-// small sorted-by-position list built per chain edge - this is deliberately
-// plain O(n) neighbour scans rather than a maintained sorted structure,
-// since even a busy 2-lane edge only ever holds a small number of vehicles
-// at once.
-// ---------------------------------------------------------------------------
-
-struct LaneNeighbors { int aheadVi = -1, behindVi = -1; };
-
-// Nearest vehicle ahead/behind `pos` in `lane`, among `sortedIdxs` (a chain
-// edge's vehicles, any lane, sorted by distAlongEdge - see byChainEdge in
-// the main loop). `selfVi` is excluded (a vehicle is never its own neighbour).
-static LaneNeighbors findLaneNeighbors(const std::vector<int>& sortedIdxs, const std::vector<Vehicle>& vehicles,
-                                        int lane, double pos, int selfVi) {
-    LaneNeighbors out;
-    double bestAheadPos = 1e18, bestBehindPos = -1e18;
-    for (int vi : sortedIdxs) {
-        if (vi == selfVi) continue;
-        const Vehicle& o = vehicles[vi];
-        if (o.lane != lane) continue;
-        if (o.distAlongEdge >= pos) { if (o.distAlongEdge < bestAheadPos) { bestAheadPos = o.distAlongEdge; out.aheadVi = vi; } }
-        else { if (o.distAlongEdge > bestBehindPos) { bestBehindPos = o.distAlongEdge; out.behindVi = vi; } }
-    }
-    return out;
-}
-
-// Selfish/assertive gap thresholds - deliberately tighter than a textbook
-// lane-change model (which commonly wants 15-20m+ of clearance), per the
-// same "a bit selfish" brief as profileFor. Merging back for a REQUIRED turn
-// uses a smaller threshold still - a real driver noses in more insistently
-// when they're about to miss their turn than when casually overtaking.
-static constexpr double LANE_CHANGE_GAP_AHEAD_M = 5.0;
-static constexpr double LANE_CHANGE_GAP_BEHIND_M = 6.0;
-static constexpr double MERGE_BACK_GAP_AHEAD_M = 3.0;
-static constexpr double MERGE_BACK_GAP_BEHIND_M = 4.0;
-// A wide vehicle (see isWideVehicle) occupying the target lane needs
-// proportionally more clearance to pull alongside - it can't be squeezed
-// against as tightly as a car-sized gap would allow.
-static constexpr double WIDE_NEIGHBOR_GAP_SCALE = 1.5;
-
-static bool laneChangeSafe(const std::vector<int>& sortedIdxs, const std::vector<Vehicle>& vehicles,
-                            const Vehicle& v, int selfVi, int targetLane, double gapAhead, double gapBehind) {
-    LaneNeighbors n = findLaneNeighbors(sortedIdxs, vehicles, targetLane, v.distAlongEdge, selfVi);
-    if (n.aheadVi >= 0) {
-        const Vehicle& a = vehicles[n.aheadVi];
-        double scale = isWideVehicle(a.width) ? WIDE_NEIGHBOR_GAP_SCALE : 1.0;
-        if (a.distAlongEdge - a.length - v.distAlongEdge < gapAhead * scale) return false;
-    }
-    if (n.behindVi >= 0) {
-        const Vehicle& b = vehicles[n.behindVi];
-        double scale = isWideVehicle(b.width) ? WIDE_NEIGHBOR_GAP_SCALE : 1.0;
-        if (v.distAlongEdge - v.length - b.distAlongEdge < gapBehind * scale) return false;
-    }
-    return true;
-}
-
-// Vehicle's current world position, plain-lerped along its current edge (no
-// junction-turn curve bending - see road_graph.hpp's junctionEdgeCurvePoint
-// for that refinement, used where a real curved path matters). Used by
-// sim_engine.cpp's main loop to fill in EmergencyReport's gpsX/gpsY, and by
-// visionCone below - this map's own coordinate space is
-// itself a metric projection of real lon/lat (see osm_to_json.py's
-// project()), so this IS the vehicle's GPS position, just not degrees.
-struct VehiclePosition { double x, y; };
-static VehiclePosition vehicleWorldPosition(const RoadGraph& rg, const Vehicle& v) {
-    const RouteStep& cur = v.route[v.routeIdx];
-    int fromNode = cur.isJunction ? rg.junctionEdges[cur.edgeIndex].from : rg.chainEdges[cur.edgeIndex].from;
-    int toNode = cur.isJunction ? rg.junctionEdges[cur.edgeIndex].to : rg.chainEdges[cur.edgeIndex].to;
-    double fx = rg.nodeX[fromNode], fy = rg.nodeY[fromNode], tx = rg.nodeX[toNode], ty = rg.nodeY[toNode];
-    double t = cur.length > 1e-6 ? std::max(0.0, std::min(1.0, v.distAlongEdge / cur.length)) : 0.0;
-    return {fx + (tx - fx) * t, fy + (ty - fy) * t};
-}
-
-// A vehicle's own heading right now, from its current edge's real endpoints
-// (chain edges are straight; a junction edge's real curved tangent is
-// road_graph.hpp's junctionEdgeCurvePoint's job, not needed for the plain
-// "which way am I facing" queries visionCone's callers use).
-static double vehicleHeading(const RoadGraph& rg, const Vehicle& v) {
-    const RouteStep& cur = v.route[v.routeIdx];
-    int fromNode = cur.isJunction ? rg.junctionEdges[cur.edgeIndex].from : rg.chainEdges[cur.edgeIndex].from;
-    int toNode = cur.isJunction ? rg.junctionEdges[cur.edgeIndex].to : rg.chainEdges[cur.edgeIndex].to;
-    return std::atan2(rg.nodeY[toNode] - rg.nodeY[fromNode], rg.nodeX[toNode] - rg.nodeX[fromNode]);
-}
-
-// ---------------------------------------------------------------------------
-// Generic angle+range perception primitive - a real "look in this direction,
-// over this cone, this far" query any driving decision can consult, rather
-// than each decision (lane choice, junction entry) inventing its own ad hoc
-// straight-line scan. Deliberately takes an already-bounded `candidates`
-// list rather than scanning every vehicle on the map itself - callers keep
-// this cheap by only ever offering genuinely relevant nearby vehicles (the
-// same-edge list for a lane change, a junction's live occupants + rival
-// approaches for a crossing decision - see sim_engine.cpp's
-// visionGapIsSafe), so this stays O(bounded set) per query, never O(all
-// vehicles).
-// ---------------------------------------------------------------------------
-
-struct VisionHit { int vi; double distM; double bearingRad; double closingSpeedMps; };
-
-static std::vector<VisionHit> visionCone(const RoadGraph& rg, const std::vector<Vehicle>& vehicles,
-                                          const std::vector<int>& candidates, double originX, double originY,
-                                          double headingRad, double halfAngleRad, double rangeM, int selfVi) {
-    std::vector<VisionHit> hits;
-    for (int vi : candidates) {
-        if (vi == selfVi || vi < 0 || (size_t)vi >= vehicles.size()) continue;
-        const Vehicle& o = vehicles[vi];
-        if (!o.active) continue;
-        VehiclePosition op = vehicleWorldPosition(rg, o);
-        double dx = op.x - originX, dy = op.y - originY;
-        double dist = std::hypot(dx, dy);
-        if (dist > rangeM) continue;
-        double bearing = std::atan2(dy, dx) - headingRad;
-        while (bearing > PI) bearing -= 2 * PI;
-        while (bearing < -PI) bearing += 2 * PI;
-        if (std::fabs(bearing) > halfAngleRad) continue;
-        // Closing speed: the other vehicle's own velocity projected onto the
-        // line FROM it back TO the origin - positive means it's approaching,
-        // negative means it's pulling away. Used by sim_engine.cpp's
-        // visionGapIsSafe to estimate WHEN (not just whether) a hit would
-        // reach a shared conflict point - the piece a real driver's eyes
-        // give them for free that a pure distance check can't.
-        double oHeading = vehicleHeading(rg, o);
-        double towardX = -dx / std::max(1e-6, dist), towardY = -dy / std::max(1e-6, dist);
-        double closing = o.speed * (std::cos(oHeading) * towardX + std::sin(oHeading) * towardY);
-        hits.push_back({vi, dist, bearing, closing});
-    }
-    return hits;
-}
-
-// ---------------------------------------------------------------------------
-// Optional "vision + mini-pathfinding" lane-choice mode (toggleable - see
-// --advanced-lane-ai / the {"cmd":"setAdvancedLaneAI"} command, off by
-// default). The default heuristic above only reacts to the immediate
-// leader; this instead scores each candidate lane by summing up the
-// slowdown every vehicle within a forward vision cone would impose, weighted
-// by how close it is - a small stand-in for a real perception+planning
-// stack, deliberately not a full graph search (this is a 2-lane choice, not
-// a routing problem) but a genuine look-ahead rather than a single-neighbour
-// reaction. Costs more per vehicle per tick than the default heuristic
-// (scans every same-edge vehicle instead of just the nearest one), which is
-// exactly why it's opt-in rather than replacing the default outright. Uses
-// the same generic visionCone() a junction-crossing decision does (see
-// sim_engine.cpp's visionGapIsSafe) - a narrow forward cone here, since a
-// lane change only cares about traffic roughly ahead in the target lane, not
-// to the side or behind.
-// ---------------------------------------------------------------------------
-
-static constexpr double VISION_RANGE_M = 50.0;
-static constexpr double LANE_VISION_HALF_ANGLE_RAD = 0.45; // ~26 degrees either side of straight ahead
-
-static double laneVisionCost(const RoadGraph& rg, const std::vector<int>& sortedIdxs, const std::vector<Vehicle>& vehicles,
-                              int lane, const Vehicle& self, int selfVi, double desiredSpeed) {
-    std::vector<int> laneMates;
-    laneMates.reserve(sortedIdxs.size());
-    for (int vi : sortedIdxs) if (vi != selfVi && vehicles[vi].lane == lane) laneMates.push_back(vi);
-
-    VehiclePosition origin = vehicleWorldPosition(rg, self);
-    double headingRad = vehicleHeading(rg, self);
-    auto hits = visionCone(rg, vehicles, laneMates, origin.x, origin.y, headingRad, LANE_VISION_HALF_ANGLE_RAD, VISION_RANGE_M, selfVi);
-
-    double cost = 0.0;
-    for (auto& h : hits) {
-        if (h.distM < 0) continue; // behind (shouldn't happen in a forward cone, defensive)
-        double slowdown = std::max(0.0, desiredSpeed - vehicles[h.vi].speed);
-        double proximityWeight = std::max(0.0, (VISION_RANGE_M - h.distM) / VISION_RANGE_M);
-        cost += slowdown * proximityWeight;
-    }
-    return cost;
-}

@@ -180,7 +180,7 @@ function liveSimConnect() {
     // to route at spawn) - the server only ever sends active vehicles, so
     // absence IS the removal signal, no separate "remove" message needed.
     for (const id of LiveSim.vehicles.keys()) {
-      if (!seen.has(id)) { LiveSim.vehicles.delete(id); LiveSim.renderedLaneOffset.delete(id); LiveSim.depotDestinations.delete(id); }
+      if (!seen.has(id)) { LiveSim.vehicles.delete(id); LiveSim.depotDestinations.delete(id); }
     }
     // The selected vehicle finished its trip (or was never valid) - drop the
     // stale selection/path rather than leave a frozen ghost overlay on screen.
@@ -323,7 +323,6 @@ function liveSimDisconnect() {
   if (LiveSim.ws) { LiveSim.ws.onclose = null; LiveSim.ws.close(); LiveSim.ws = null; }
   LiveSim.connected = false;
   LiveSim.vehicles.clear();
-  LiveSim.renderedLaneOffset.clear();
   LiveSim.approachWeights.clear();
   State.simLampOverrides.clear();
   liveSimClearVehicleSelection();
@@ -347,7 +346,6 @@ function liveSimApplyPendingStartSync() {
   const sync = LiveSim.pendingStartSync;
   LiveSim.pendingStartSync = null;
   liveSimSendCommand({ cmd: "setSignalMode", value: sync.signalMode });
-  liveSimSendCommand({ cmd: "setAdvancedLaneAI", value: sync.advancedLaneAI });
   liveSimSendCommand({ cmd: "setSpeed", value: sync.speed });
   if (sync.simMode) liveSimSendCommand({ cmd: "setSimMode", value: sync.simMode });
 }
@@ -909,6 +907,31 @@ const LIVE_SIM_INFO_FIELDS = {
 // (see ws.onmessage) so the live fields (speed/heading/position) stay
 // current - a full innerHTML rebuild here is a handful of small text nodes,
 // cheap even at the engine's 20Hz tick rate.
+// What a simulated driver is doing right now - same order as the engine's
+// Act enum (backend/sim/vehicles.hpp), sent as v.ac.
+const LIVE_SIM_ACTS = ["Cruising", "Following the vehicle ahead", "Waiting at a red light", "Giving way",
+  "Crossing a junction", "Changing position", "Overtaking on the oncoming side", "Waiting for room beyond the junction",
+  "Pulling over for an emergency vehicle"];
+
+// The driver behind the wheel: their fixed character and how they feel now.
+// Real GPS-tracked vehicles have a real driver, so they get no such section.
+function liveSimRenderDriver(body, live, info) {
+  const d = info && info.driver;
+  if (!d || (live && live.live)) return;
+  const pct = (x) => `${Math.round(x * 100)} / 100`;
+  const field = (label, text) => el("div", { class: "field" }, el("label", {}, label), el("div", { class: "readonly" }, text));
+  body.append(el("div", { class: "section-title" }, "Driver"));
+  if (live) {
+    const mood = live.fr || 0;
+    body.append(field("Doing now", LIVE_SIM_ACTS[live.ac] || "Cruising"),
+      field("Mood", `${mood < 25 ? "Relaxed" : mood < 60 ? "Getting impatient" : "Frustrated"} (${mood} / 100)`));
+  }
+  body.append(field("Aggressiveness", pct(d.aggressiveness)),
+    field("Calmness", pct(d.calmness)),
+    field("Preferred speed", `${Math.round(d.speedFactor * 100)}% of the road's usual speed`),
+    field("Sees ahead", `${Math.round(d.visionRangeM)} m, ${Math.round(d.visionHalfAngle * 360 / Math.PI)}° wide`));
+}
+
 function liveSimRenderInfoPanel() {
   if (LiveSim.selectedId == null) return;
   const panel = $("#inspector"), body = $("#inspBody"), title = $("#inspTitle");
@@ -935,6 +958,8 @@ function liveSimRenderInfoPanel() {
   } else {
     body.append(el("div", { class: "readonly" }, "(vehicle has finished its trip)"));
   }
+
+  liveSimRenderDriver(body, live, info);
 
   // Manual "emergency state" toggle (see sim_engine.cpp's Vehicle::emergency/
   // triggerEmergency) - offered for any of the 3 emergency-capable types
@@ -1071,7 +1096,6 @@ async function liveSimStart() {
   try {
     const concurrency = parseInt($("#liveSimConcurrencyInput").value, 10) || 500;
     const speed = parseFloat($("#liveSimSpeedInput").value) || 1;
-    const advancedLaneAI = !!$("#liveSimAdvancedAiChk").checked;
     const signalMode = $("#liveSimSignalModeSelect").value;
     // Which vehicles the engine puts on the road - see sim_engine.cpp's
     // SimMode. Sent as a CLI arg for a fresh launch AND re-pushed over the
@@ -1081,7 +1105,7 @@ async function liveSimStart() {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       // Realistic mode is live operations, not a timed run - keep it up for a week.
-      body: JSON.stringify({ concurrency, speed, simSeconds: simMode === "realistic" ? 604800 : 3600, advancedLaneAI, signalMode, mode: simMode }),
+      body: JSON.stringify({ concurrency, speed, simSeconds: simMode === "realistic" ? 604800 : 3600, signalMode, mode: simMode }),
     });
     const data = await res.json();
     if (!data.ok) { toast(data.error || "Could not start the simulation engine"); return; }
@@ -1094,7 +1118,7 @@ async function liveSimStart() {
     // click actually asked for once connected, covering that case (harmless
     // no-op against a genuinely freshly-launched engine, which already got
     // the same values via its CLI args).
-    LiveSim.pendingStartSync = { signalMode, advancedLaneAI, speed, simMode };
+    LiveSim.pendingStartSync = { signalMode, speed, simMode };
     liveSimConnect();
     if (LiveSim.connected) liveSimApplyPendingStartSync(); // ws was already open (see that function's own comment)
   } catch (e) {
@@ -1221,11 +1245,6 @@ function initLiveSimUI() {
     const v = parseFloat($("#liveSimSpeedInput").value) || 1;
     liveSimSendCommand({ cmd: "setSpeed", value: v });
   });
-  // Only reaches a running engine (liveSimSendCommand no-ops otherwise) -
-  // liveSimStart already reads this checkbox's value for a fresh launch.
-  $("#liveSimAdvancedAiChk").addEventListener("change", () => {
-    liveSimSendCommand({ cmd: "setAdvancedLaneAI", value: $("#liveSimAdvancedAiChk").checked });
-  });
   // Only reaches a running engine (liveSimStart already reads this select's
   // value for a fresh launch) - see SignalMode in sim_engine.cpp for what
   // each mode actually does.
@@ -1333,34 +1352,8 @@ const LIVE_SIM_STYLE = {
   firetruck: { length: 9.5, width: 2.5, color: "#c1121f" },
   police: { length: 4.8, width: 1.9, color: "#14213d" },
 };
-// The engine sends each vehicle's lateral offset directly (v.o, metres,
-// positive = left of its own heading - see buildStateJson in
-// sim_engine.cpp) already accounting for its own carriageway side (so it
-// doesn't render on top of a two-way road's centreline/divider) and which
-// of that carriageway's lanes it's using. The engine flips a vehicle's lane
-// instantly (a discrete model), which would otherwise make an overtake
-// look like a sideways teleport; this smooths the RENDERED offset toward
-// whatever the engine just reported, purely a client-side visual nicety
-// with no bearing on the actual simulation. Per-vehicle so each one eases
-// independently; entries are dropped once a vehicle leaves (see
-// ws.onmessage's removal loop) so this never grows unbounded.
-const LIVE_SIM_LANE_LERP = 0.12;
-LiveSim.renderedLaneOffset = new Map(); // id -> current eased offset, metres
-
-function liveSimVehicleWorldPos(v) {
-  const target = v.o || 0;
-  let cur = LiveSim.renderedLaneOffset.get(v.id);
-  cur = cur == null ? target : cur + (target - cur) * LIVE_SIM_LANE_LERP;
-  LiveSim.renderedLaneOffset.set(v.id, cur);
-  if (cur === 0) return { x: v.x, y: v.y };
-  // v.o is positive = LEFT of heading (see its own comment above) - this
-  // MUST use the left normal, not the right one, or every offset the
-  // engine computes gets mirrored onto the wrong side of the road (this
-  // was, in fact, exactly the bug behind a report of vehicles hugging the
-  // right side of a two-way road instead of the left).
-  const leftX = -Math.sin(v.h), leftY = Math.cos(v.h);
-  return { x: v.x + leftX * cur, y: v.y + leftY * cur };
-}
+// The engine sends the true centre and heading of each body (v.x, v.y, v.h),
+// lane position and turns included, so vehicles are drawn exactly there.
 
 LiveSim.draw = function () {
   if (!LiveSim.vehicles.size) return;
@@ -1389,10 +1382,9 @@ LiveSim.draw = function () {
     const style = LIVE_SIM_STYLE[ty];
     ctx.beginPath();
     for (const v of arr) {
-      const wp = liveSimVehicleWorldPos(v);
-      const sp = worldToScreen(wp.x, wp.y);
+      const sp = worldToScreen(v.x, v.y);
       if (sp.x < -40 || sp.x > halfW || sp.y < -40 || sp.y > halfH) continue;
-      const tip = worldToScreen(wp.x + Math.cos(v.h), wp.y + Math.sin(v.h));
+      const tip = worldToScreen(v.x + Math.cos(v.h), v.y + Math.sin(v.h));
       const dx = tip.x - sp.x, dy = tip.y - sp.y;
       const dlen = Math.max(1e-6, Math.hypot(dx, dy));
       const ux = dx / dlen, uy = dy / dlen;     // forward unit vector, screen space
@@ -1436,8 +1428,7 @@ LiveSim.draw = function () {
     let anyIdle = false;
     for (const v of emergencyVehicles) {
       if (v.em) continue;
-      const wp = liveSimVehicleWorldPos(v);
-      const sp = worldToScreen(wp.x, wp.y);
+      const sp = worldToScreen(v.x, v.y);
       if (sp.x < -40 || sp.x > halfW || sp.y < -40 || sp.y > halfH) continue;
       const r = Math.max(1.2, Math.min(4, 2.2 * (State.view.scale / 10)));
       ctx.moveTo(sp.x + r, sp.y);
@@ -1447,7 +1438,7 @@ LiveSim.draw = function () {
     if (anyIdle) { ctx.fillStyle = "#ffffff"; ctx.fill(); }
 
     // Wall-clock toggle (no bearing on the simulation itself, same "client-
-    // side nicety" spirit as LIVE_SIM_LANE_LERP above) - side===1 and
+    // side nicety) - side===1 and
     // side===-1 swap which color they draw every ~300ms, producing the
     // alternating strobe.
     const flip = Math.floor(Date.now() / 300) % 2 === 0;
@@ -1456,10 +1447,9 @@ LiveSim.draw = function () {
       let any = false;
       for (const v of emergencyVehicles) {
         if (!v.em) continue;
-        const wp = liveSimVehicleWorldPos(v);
-        const sp = worldToScreen(wp.x, wp.y);
+        const sp = worldToScreen(v.x, v.y);
         if (sp.x < -40 || sp.x > halfW || sp.y < -40 || sp.y > halfH) continue;
-        const tip = worldToScreen(wp.x + Math.cos(v.h), wp.y + Math.sin(v.h));
+        const tip = worldToScreen(v.x + Math.cos(v.h), v.y + Math.sin(v.h));
         const dx = tip.x - sp.x, dy = tip.y - sp.y;
         const dlen = Math.max(1e-6, Math.hypot(dx, dy));
         const ux = dx / dlen, uy = dy / dlen;
@@ -1493,10 +1483,9 @@ LiveSim.draw = function () {
     if (!vehiclesArr.length) return;
     ctx.beginPath();
     for (const v of vehiclesArr) {
-      const wp = liveSimVehicleWorldPos(v);
-      const sp = worldToScreen(wp.x, wp.y);
+      const sp = worldToScreen(v.x, v.y);
       if (sp.x < -40 || sp.x > halfW || sp.y < -40 || sp.y > halfH) continue;
-      const tip = worldToScreen(wp.x + Math.cos(v.h), wp.y + Math.sin(v.h));
+      const tip = worldToScreen(v.x + Math.cos(v.h), v.y + Math.sin(v.h));
       const dx = tip.x - sp.x, dy = tip.y - sp.y;
       const dlen = Math.max(1e-6, Math.hypot(dx, dy));
       const forwardY = dy / dlen, leftY = dx / dlen; // forward = (dx,dy)/dlen; left = (-forwardY, forwardX), so left.y = forwardX = dx/dlen
@@ -1543,10 +1532,9 @@ LiveSim.draw = function () {
     ctx.lineWidth = 2;
     ctx.setLineDash([4, 3]);
     for (const v of liveVehicles) {
-      const wp = liveSimVehicleWorldPos(v);
-      const sp = worldToScreen(wp.x, wp.y);
+      const sp = worldToScreen(v.x, v.y);
       if (sp.x < -40 || sp.x > halfW || sp.y < -40 || sp.y > halfH) continue;
-      const tip = worldToScreen(wp.x + Math.cos(v.h), wp.y + Math.sin(v.h));
+      const tip = worldToScreen(v.x + Math.cos(v.h), v.y + Math.sin(v.h));
       const dx = tip.x - sp.x, dy = tip.y - sp.y;
       const dlen = Math.max(1e-6, Math.hypot(dx, dy));
       const ux = dx / dlen, uy = dy / dlen;
@@ -1567,8 +1555,7 @@ LiveSim.draw = function () {
     ctx.textAlign = "center";
     ctx.textBaseline = "bottom";
     for (const v of liveVehicles) {
-      const wp = liveSimVehicleWorldPos(v);
-      const sp = worldToScreen(wp.x, wp.y);
+      const sp = worldToScreen(v.x, v.y);
       if (sp.x < -40 || sp.x > halfW || sp.y < -40 || sp.y > halfH) continue;
       const style = LIVE_SIM_STYLE[v.ty] || LIVE_SIM_STYLE.car;
       const halfLenPx = ((v.l || style.length) / 2) * State.view.scale;
@@ -1718,8 +1705,27 @@ function liveSimDrawSelection() {
     ctx.restore();
   }
 
-  const wp = liveSimVehicleWorldPos(v);
-  const sp = worldToScreen(wp.x, wp.y);
+  const sp = worldToScreen(v.x, v.y);
+  // The selected driver's visual cone, from the front of the vehicle.
+  const driver = LiveSim.selectedInfo && LiveSim.selectedInfo.driver;
+  if (driver && !v.live) {
+    const half = (v.l || 4.5) / 2, eye = worldToScreen(v.x + Math.cos(v.h) * half, v.y + Math.sin(v.h) * half);
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(eye.x, eye.y);
+    for (let i = 0; i <= 16; i++) {
+      const a = v.h + driver.visionHalfAngle * (i / 8 - 1);
+      const p = worldToScreen(v.x + Math.cos(a) * driver.visionRangeM, v.y + Math.sin(a) * driver.visionRangeM);
+      ctx.lineTo(p.x, p.y);
+    }
+    ctx.closePath();
+    ctx.fillStyle = "rgba(255, 209, 102, 0.16)";
+    ctx.strokeStyle = "rgba(190, 140, 20, 0.55)";
+    ctx.lineWidth = 1;
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+  }
   ctx.save();
   ctx.beginPath();
   ctx.arc(sp.x, sp.y, Math.max(9, 7 * (State.view.scale / 8)), 0, Math.PI * 2);
