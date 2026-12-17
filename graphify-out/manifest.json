@@ -132,21 +132,21 @@
     "semantic_hash": "aa0ed6b542ae172ff394a9f3a7bd8692"
   },
   "traffic light revamped/backend/sim/road_graph.hpp": {
-    "mtime": 1795204997.1525538,
-    "seen": 1795205897.3070412,
-    "ast_hash": "4a59f444825bc2b2ffebb63bfa11ce32",
+    "mtime": 1797540449.0090468,
+    "seen": 1797543161.525771,
+    "ast_hash": "2a843b9e214cceac117a1931ba61ae20",
     "semantic_hash": ""
   },
   "traffic light revamped/backend/sim/sim_engine.cpp": {
-    "mtime": 1795205104.2046673,
-    "seen": 1795205897.3070426,
-    "ast_hash": "da173680688b37f5928d5ce10930bac9",
+    "mtime": 1797542414.4489,
+    "seen": 1797543161.5257723,
+    "ast_hash": "f4be9e6d0b779f3f04f6374f478052f2",
     "semantic_hash": ""
   },
   "traffic light revamped/backend/sim/vehicles.hpp": {
-    "mtime": 1795205073.5859034,
-    "seen": 1795205897.3070438,
-    "ast_hash": "d19993cff07a9e273872529453e0ee6a",
+    "mtime": 1797541420.5798504,
+    "seen": 1797543161.525776,
+    "ast_hash": "c0ad30396289ec0fff1e12ced3165f21",
     "semantic_hash": ""
   },
   "traffic light revamped/front-end/areas-ui.js": {
@@ -168,9 +168,9 @@
     "semantic_hash": ""
   },
   "traffic light revamped/front-end/map-core.js": {
-    "mtime": 1795208701.2501504,
-    "seen": 1795209505.9563985,
-    "ast_hash": "251f6bb6744e04676c37b80b5b3c3cce",
+    "mtime": 1797542925.3097227,
+    "seen": 1797543161.5260918,
+    "ast_hash": "67dd95a2eaa1bac372a63451cb0dba6d",
     "semantic_hash": ""
   },
   "traffic light revamped/front-end/map_data.json": {
@@ -180,10 +180,10 @@
     "semantic_hash": ""
   },
   "traffic light revamped/front-end/mobile.js": {
-    "mtime": 1790400280.1340432,
-    "seen": 1795196099.1506717,
-    "ast_hash": "d004d52be3a2478883441b1863305759",
-    "semantic_hash": "d004d52be3a2478883441b1863305759"
+    "mtime": 1797542925.3077228,
+    "seen": 1797543161.5261676,
+    "ast_hash": "d7f534e34731c49afe80ceb7f648b51b",
+    "semantic_hash": ""
   },
   "traffic light revamped/front-end/redlight.js": {
     "mtime": 1795204917.8705869,
@@ -204,9 +204,9 @@
     "semantic_hash": ""
   },
   "traffic light revamped/front-end/sim-client.js": {
-    "mtime": 1795266501.5143597,
-    "seen": 1795267651.5576906,
-    "ast_hash": "a8d5257c8b986c9985f175b5fa071b96",
+    "mtime": 1797542931.51323,
+    "seen": 1797543161.5263937,
+    "ast_hash": "6fc9e91e09e258686f98509cbf758d4a",
     "semantic_hash": ""
   },
   "traffic light revamped/front-end/simulation.js": {
@@ -222,9 +222,9 @@
     "semantic_hash": "64b7237487b380ae26c9b13668fde3ac"
   },
   "traffic light revamped/serve.py": {
-    "mtime": 1795343065.4638386,
-    "seen": 1795343661.838737,
-    "ast_hash": "0f3acbe25323b7e49d45809c88555876",
+    "mtime": 1797542925.3087223,
+    "seen": 1797543161.5265815,
+    "ast_hash": "751570cd5b0cd65a15d58603d2647238",
     "semantic_hash": ""
   },
   ".claude/CLAUDE.md": {
@@ -240,10 +240,10 @@
     "semantic_hash": "dfe5fa7939121e96d61b54077cc9ab84"
   },
   "traffic light revamped/IMPLEMENTATION_STATUS.md": {
-    "mtime": 1790067491.4494212,
-    "seen": 1795196099.1506793,
-    "ast_hash": "05a21de330180734f685cfcce7e7861a",
-    "semantic_hash": "05a21de330180734f685cfcce7e7861a"
+    "mtime": 1797543146.1478062,
+    "seen": 1797543161.5273943,
+    "ast_hash": "c2eff00369c86e81cf35a2504768ce10",
+    "semantic_hash": ""
   },
   "traffic light revamped/front-end/editor.html": {
     "mtime": 1795206526.326571,
@@ -258,9 +258,9 @@
     "semantic_hash": "75b448833191ffcc87951c6ce027021a"
   },
   "traffic light revamped/front-end/simulation.html": {
-    "mtime": 1795203338.4402852,
-    "seen": 1795205897.308285,
-    "ast_hash": "2c65c98e8678cf7649b8ffbd79d5cd43",
+    "mtime": 1797542925.3087223,
+    "seen": 1797543161.527558,
+    "ast_hash": "71a66055d99b08368aeab65e8203dc42",
     "semantic_hash": ""
   },
   "apps/fear_core/analysis_options.yaml": {
@@ -894,8 +894,8 @@
     "semantic_hash": ""
   },
   "traffic light revamped/backend/fear_backend/public_link.json": {
-    "mtime": 1795341284.8473375,
-    "seen": 1795343661.8364244,
+    "mtime": 1796378799.8621018,
+    "seen": 1797543161.5242639,
     "ast_hash": "3bf0bdf38dbd501b32b1b200912deae2",
     "semantic_hash": ""
   },
@@ -945,6 +945,12 @@
     "mtime": 1795343138.8886578,
     "seen": 1795343661.840611,
     "ast_hash": "77babbda63b3ff9a2e1311390b1489b3",
+    "semantic_hash": ""
+  },
+  "traffic light revamped/backend/sim/traffic_model.hpp": {
+    "mtime": 1797542753.7582467,
+    "seen": 1797543161.5257742,
+    "ast_hash": "ba28eff08e5d62217a4885b3047a6a8b",
     "semantic_hash": ""
   }
 }
