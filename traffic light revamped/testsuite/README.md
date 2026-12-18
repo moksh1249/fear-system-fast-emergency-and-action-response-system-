@@ -150,3 +150,11 @@ Each mode runs as its own engine process, at the same time as the others. A
 5,000-vehicle peak runs about 6 to 7 times faster than real time on a
 20-core computer; quieter hours run faster. Route searches for rerouting use
 a few extra threads per engine. The thread count doesn't change the results.
+
+The first full day (5,000 peak, Ghaziabad, speed `max`) took 231 minutes on
+a 20-core computer, about 4.7 times faster than real time.
+
+At a 5,000 peak the plan asks for far more trips than Ghaziabad's roads pass,
+so from about 08:00 the road stays full and the rest wait to leave; about half
+the trips never start. Traffic keeps moving (15-17 km/h) rather than locking
+up. Choose a lower peak for a day where most trips get through.

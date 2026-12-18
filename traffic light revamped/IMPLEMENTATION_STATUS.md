@@ -7,7 +7,8 @@ delivery with a checkpoint after each phase, flow-channel fidelity (not
 per-lane microscopic), real vehicle hitboxes, auto-detected hospitals/fire
 stations/police stations as ambulance/firetruck/police depots (Session 4).
 
-Last updated: 2026-12-18 (session 7 - the driver and road model, see below;
+Last updated: 2026-12-18 (session 8 - the traffic test suite, see below;
+session 7 - the driver and road model;
 before that session 6 - see "Session 4"/"Session 5" notes
 throughout for what changed against the "done this session" state above
 each note; session 6 added the area-classification layer, which is a map
@@ -80,6 +81,55 @@ coming.
 [3] https://link.springer.com/article/10.1007/s40534-017-0130-1
 [4] https://publikationen.bibliothek.kit.edu/1000046857/174143981
 [5] https://arxiv.org/pdf/2011.04816
+
+### Traffic test suite (session 8) - `testsuite/`
+A day of traffic, 05:00-23:00, simulated under fixed timings, fixed +
+emergency priority and adaptive (density) signals on the same trips, compared
+in a dashboard and a heatmap. Details in `testsuite/README.md`.
+- `generate_vehicles.py` plans the day: timestamped trips on a daily curve,
+  commutes home -> work -> home, errands, buses, goods and emergencies. Every
+  building generates trips by footprint and use, inside a drawn zone or not
+  (zones only make it more likely); 4,380 buildings in zones, 2,819 outside.
+- The engine runs the plan headless (`--schedule`, `--report`, `--pace`,
+  `--threads`) and writes trips, a per-minute series and per-road and
+  per-junction heat (`day_report.hpp`); reroute searches run on worker threads
+  (`worker_pool.hpp`).
+- Control room: a Traffic Test Suite section in the simulation page sidebar
+  (settings, run, stop, live progress, every past run's dashboard/heatmap);
+  `serve.py` runs it through `/api/testsuite/*`. The suite builds its own
+  engine copy in `testsuite/.engine/`, so a live engine never locks it.
+- Capacity fixes found by running 5,000 vehicles at once:
+  - A jammed road's reroute cost used a 2 m/s speed floor, so a gridlocked
+    one-way ring on Hapur Road (jg_148 -> jg_2292, ~115 m) still looked cheap
+    and drivers stayed in it. The floor is now 0.25 m/s.
+  - Density mode waited for the junction to be clear before switching, which
+    could leave every approach red for ~10 minutes. It now switches after at
+    most 6 s of clearance.
+  - Standoffs (drivers waiting on each other in a circle for 2 minutes, or a
+    queue head not moving for 5 minutes with no red light) are broken by
+    moving one vehicle on along its own route past the next junction, like
+    SUMO's teleport. Counted as `untangled`.
+- First full run (`results/2026-12-18_07-18-04`, peak 5,000 at once, seed 42,
+  377,227 trips planned, 231 min on a 20-core computer):
+
+  | | Fixed | Fixed + emergency | Adaptive |
+  |---|---|---|---|
+  | Trips that arrived | 185,139 (49%) | 185,078 (49%) | 216,963 (58%) |
+  | Average trip | 24.9 min | 24.9 min | 21.0 min |
+  | Average delay | 20.6 min | 20.6 min | 16.8 min |
+  | Average red-light wait | 1.4 min | 1.4 min | 0.5 min |
+  | Average speed | 15.7 km/h | 15.7 km/h | 17.1 km/h |
+  | Emergency response, avg / p90 | 5.4 / 13.0 min | 5.2 / 13.5 min | 4.6 / 12.5 min |
+  | Standoffs untangled | 3,327 | 3,489 | 3,021 |
+  | Red lights run | 0 | 6 | 1,064 |
+
+- Known limits: the road network passes far fewer trips than the plan asks
+  for at a 5,000 peak, so from about 08:00 the road stays full and trips wait
+  hours to leave (about half never start). Traffic keeps moving at
+  15-17 km/h rather than locking up. A lower peak (or more road capacity)
+  gives a fairer day. Adaptive mode's 1,064 red-light entries are not yet
+  explained (a 05:00-07:30 check had none); the 6 s clearance limit and the
+  standoff untangler are the first suspects.
 
 ### Phase 1 — Vehicle trip generator (`backend/generate_vehicles.py`)
 - Samples routable start/end node pairs from the largest connected component
