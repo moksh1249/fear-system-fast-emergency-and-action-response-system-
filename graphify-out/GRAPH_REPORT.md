@@ -1,18 +1,18 @@
 # Graph Report - F.E.A.R. System  (2026-12-18)
 
 ## Corpus Check
-- 146 files · ~271,209 words
+- 146 files · ~271,959 words
 - Verdict: corpus is large enough that graph structure adds value.
 - Unclassified: 73 file(s) not represented in the graph (top: .xml 16, (none) 13, .bat 7)
 - WARNING: 73 of 242 files seen (30%) have no supported extractor and are missing from this graph entirely. It may look complete while representing only part of the codebase.
 
 ## Summary
-- 3748 nodes · 7448 edges · 166 communities (126 shown, 40 thin omitted)
+- 3748 nodes · 7449 edges · 166 communities (126 shown, 40 thin omitted)
 - Extraction: 98% EXTRACTED · 2% INFERRED · 0% AMBIGUOUS · INFERRED: 146 edges (avg confidence: 0.85)
 - Token cost: 109,244 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `65084e36`
+- Built from commit: `a6319d51`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -172,14 +172,14 @@
 ## Surprising Connections (you probably didn't know these)
 - `graphify Knowledge Graph Usage Rules` --conceptually_related_to--> `graphify skill trigger (/graphify)`  [INFERRED]
   CLAUDE.md → .claude/CLAUDE.md
-- `nearestEdgeSnap()` --calls--> `dist2d()`  [INFERRED]
-  traffic light revamped/backend/sim/vehicles.hpp → traffic light revamped/backend/sim/road_graph.hpp
-- `buildRoadGraph()` --calls--> `parseSignal()`  [INFERRED]
-  traffic light revamped/backend/sim/road_graph.hpp → traffic light revamped/backend/sim/redlights.hpp
-- `main()` --calls--> `buildRoadGraph()`  [INFERRED]
-  traffic light revamped/backend/sim/sim_engine.cpp → traffic light revamped/backend/sim/road_graph.hpp
-- `handleCommand()` --calls--> `buildPath()`  [INFERRED]
-  traffic light revamped/backend/sim/sim_engine.cpp → traffic light revamped/backend/sim/road_graph.hpp
+- `boot()` --indirect_call--> `loop()`  [INFERRED]
+  traffic light revamped/front-end/editor.js → traffic light revamped/front-end/map-core.js
+- `handleCommand()` --calls--> `isEmergencyCapable()`  [INFERRED]
+  traffic light revamped/backend/sim/sim_engine.cpp → traffic light revamped/backend/sim/vehicles.hpp
+- `main()` --calls--> `isEmergencyCapable()`  [INFERRED]
+  traffic light revamped/backend/sim/sim_engine.cpp → traffic light revamped/backend/sim/vehicles.hpp
+- `handleCommand()` --calls--> `liveVehicleRouteFromSnap()`  [INFERRED]
+  traffic light revamped/backend/sim/sim_engine.cpp → traffic light revamped/backend/sim/vehicles.hpp
 
 ## Import Cycles
 - 2-file cycle: `traffic light revamped/backend/fear_backend/ai_dispatch.py -> traffic light revamped/backend/fear_backend/incidents.py -> traffic light revamped/backend/fear_backend/ai_dispatch.py`
@@ -646,7 +646,7 @@ Cohesion: 0.23
 Nodes (11): centroid(), at(), describe(), _load(), nearest(), _nearest_pt(), _public(), search() (+3 more)
 
 ### Community 147 - "testsuite-ui.js"
-Cohesion: 0.38
+Cohesion: 0.39
 Nodes (14): api(), buildPanel(), closePanel(), estimate(), fillCities(), fillRunSelects(), openPanel(), pollActive() (+6 more)
 
 ### Community 148 - "shorten_and_group_junctions"
@@ -698,24 +698,24 @@ Cohesion: 0.50
 Nodes (4): EmergencyStats, count, sumResponseSec, sumTransportSec
 
 ## Knowledge Gaps
-- **1277 isolated node(s):** `BIN_SEC`, `CRAWL_MPS`, `dir_`, `bins_`, `nextMinute_` (+1272 more)
+- **1277 isolated node(s):** `discoverOnLan`, `a`, `b`, `s0`, `T` (+1272 more)
   These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 1881 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
 - **40 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
 
 ## Suggested Questions
 _Questions this graph is uniquely positioned to answer:_
 
-- **Why does `Vehicle` connect `Vehicle State Fields` to `DayRecorder`, `vector`, `Check`, `vehicles.hpp`, `TrafficModel`, `Act`, `Crossing`, `buildPath`, `sim_engine.cpp`, `redlights.hpp`, `TripRecord`?**
-  _High betweenness centrality (0.048) - this node is a cross-community bridge._
-- **What connects `BIN_SEC`, `CRAWL_MPS`, `dir_` to the rest of the system?**
+- **Why does `handleCommand()` connect `sim_engine.cpp` to `TypeProfile`, `TripSpec`, `vehicles.hpp`, `Vehicle State Fields`, `RoadGraph`, `buildPath`, `redlights.hpp`, `ChGraph`, `JsonValue`?**
+  _High betweenness centrality (0.016) - this node is a cross-community bridge._
+- **What connects `discoverOnLan`, `a`, `b` to the rest of the system?**
   _1277 weakly-connected nodes found - possible documentation gaps or missing edges._
 - **Should `Map Editor Core` be split into smaller, more focused modules?**
   _Cohesion score 0.05873340143003064 - nodes in this community are weakly interconnected._
-- **Why does `WsClient` connect `sim_engine.cpp` to `netinfo.py`?**
-  _High betweenness centrality (0.029) - this node is a cross-community bridge._
+- **Why does `Vehicle` connect `Vehicle State Fields` to `DayRecorder`, `vector`, `Check`, `vehicles.hpp`, `TrafficModel`, `Act`, `Crossing`, `buildPath`, `sim_engine.cpp`, `redlights.hpp`, `TripRecord`?**
+  _High betweenness centrality (0.015) - this node is a cross-community bridge._
 - **Should `Area Data Layer` be split into smaller, more focused modules?**
   _Cohesion score 0.058126619770455384 - nodes in this community are weakly interconnected._
-- **Why does `handleCommand()` connect `sim_engine.cpp` to `TypeProfile`, `TripSpec`, `vehicles.hpp`, `Vehicle State Fields`, `RoadGraph`, `buildPath`, `redlights.hpp`, `ChGraph`, `JsonValue`?**
-  _High betweenness centrality (0.028) - this node is a cross-community bridge._
+- **Why does `WsClient` connect `sim_engine.cpp` to `netinfo.py`?**
+  _High betweenness centrality (0.014) - this node is a cross-community bridge._
 - **Should `package:flutter/material.dart` be split into smaller, more focused modules?**
   _Cohesion score 0.08262108262108261 - nodes in this community are weakly interconnected._

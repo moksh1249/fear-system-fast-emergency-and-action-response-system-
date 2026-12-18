@@ -43,7 +43,12 @@
     return bits.join(" · ");
   };
   async function api(path, body) {
-    const res = await fetch(path, body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    let res;
+    try {
+      res = await fetch(path, body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    } catch (_) { throw new Error("The control room server isn't answering. Check that serve.py is running."); }
+    // This page is read from disk, so it can be newer than the server process behind it.
+    if (res.status === 404 || res.status === 501) throw new Error("The control room server was started before the test suite was added. Close it and start it again, then come back here.");
     const data = await res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` }));
     if (!res.ok || data.ok === false) throw new Error(data.error || `HTTP ${res.status}`);
     return data;
@@ -128,14 +133,18 @@
     const veh = +f.vehicles.value || 0, hours = Math.min(18, Math.max(0.25, +f.hours.value || 18));
     const nModes = f.modes.filter(c => c.checked).length;
     const speed = f.speed.value === "max" ? 0 : f.speed.value === "custom" ? +f.speedCustom.value : +f.speed.value;
-    // About 6.5x real time at a 5,000-vehicle peak, faster when quieter (measured on a 20-core computer).
-    const maxPace = Math.max(1, 6.5 * Math.pow(5000 / Math.max(500, veh), 1.1)) * 1.6;
+    // A whole day with a 5,000-vehicle peak ran at 4.7x real time on a 20-core computer; quieter days run faster.
+    const maxPace = Math.max(1, 4.7 * Math.pow(5000 / Math.max(500, veh), 1.1));
     const pace = speed > 0 ? Math.min(speed, maxPace) : maxPace;
     f.estimate.textContent = nModes ? `${nModes} mode${nModes > 1 ? "s" : ""} side by side. Roughly ${duration(hours * 3600 / pace)}${speed > maxPace ? " (this computer can't keep up with the speed chosen)" : ""}.` : "";
   }
 
   function fillCities() {
     const cur = f.city.value;
+    if (state.error && !state.cities.length) {
+      f.city.replaceChildren(el("option", { value: "", text: "Cities not loaded" }));
+      return;
+    }
     f.city.replaceChildren(el("option", { value: "all", text: "Whole map" }), ...state.cities.map(c => el("option", { value: c, text: c })));
     f.city.value = cur && [...f.city.options].some(o => o.value === cur) ? cur : (state.cities.length === 1 ? state.cities[0] : "all");
   }
@@ -144,7 +153,7 @@
     const finished = state.runs.filter(r => r.hasDashboard);
     for (const sel of [sideSelect, panel && f.viewSelect].filter(Boolean)) {
       const keep = sel === sideSelect ? "" : (state.runId || "");
-      sel.replaceChildren(el("option", { value: "", text: finished.length ? "Choose a test run…" : "No finished test runs yet" }),
+      sel.replaceChildren(el("option", { value: "", text: finished.length ? "Choose a test run…" : state.error ? "Test runs not loaded" : "No finished test runs yet" }),
         ...finished.map(r => el("option", { value: r.id, text: runLabel(r) })));
       sel.value = keep && finished.some(r => r.id === keep) ? keep : "";
     }
@@ -201,7 +210,7 @@
     f.tabHeat.classList.toggle("on", state.view === "heatmap");
     if (!run) {
       f.frame.hidden = true; f.newTab.hidden = true; f.empty.hidden = false;
-      f.empty.textContent = state.runs.some(r => r.hasDashboard) ? "Choose a test run above to see its results." : "No finished test runs yet. Set one up on the left and press Run test.";
+      f.empty.textContent = state.runs.some(r => r.hasDashboard) ? "Choose a test run above to see its results." : state.error ? state.error : "No finished test runs yet. Set one up on the left and press Run test.";
       return;
     }
     const page = state.view === "heatmap" && run.hasHeatmap ? "heatmap.html" : "dashboard.html";
@@ -214,12 +223,19 @@
     try {
       const data = await api("/api/testsuite/runs");
       const wasActive = endedId || (state.active && state.active.id);
+      const recovered = !!state.error;
+      state.error = null;
       state.runs = data.runs || []; state.cities = data.cities || []; state.active = data.active || null;
       if (panel) fillCities();
       fillRunSelects();
       renderSidebarStatus();
       renderProgress();
       if (panel && !state.active) { f.run.disabled = false; f.run.title = ""; }
+      if (panel && recovered) {
+        f.error.textContent = "";
+        const latest = state.runs.find(r => r.hasDashboard);
+        showRun(state.runId || (latest && latest.id));
+      }
       // A run just ended: show its results, or why there are none.
       if (wasActive && !state.active && panel) {
         const ended = state.runs.find(r => r.id === wasActive);
@@ -232,7 +248,14 @@
       section.hidden = false;
       return true;
     } catch (e) {
-      sideStatus.textContent = "Test suite unavailable: " + e.message;
+      state.error = e.message;
+      sideStatus.textContent = e.message;
+      fillRunSelects();
+      if (panel) {
+        fillCities();
+        f.run.disabled = true; f.run.title = e.message;
+        if (!state.runId) showRun(null);
+      }
       return false;
     }
   }
@@ -277,7 +300,8 @@
     panel.hidden = false;
     fillRunSelects();
     renderProgress();
-    if (!state.active) { f.run.disabled = false; f.run.title = ""; }
+    if (!state.active) { f.run.disabled = !!state.error; f.run.title = state.error || ""; }
+    if (state.error) refresh(); // the server may be back
     const latest = state.runs.find(r => r.hasDashboard);
     showRun(runId || state.runId || (latest && latest.id));
     sideSelect.value = "";
