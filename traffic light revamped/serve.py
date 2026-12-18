@@ -12,8 +12,9 @@ and backend/signal_control.py / backend/signal_control_example.cpp for
 ready-to-run clients).
 
 Run:
-    python serve.py
-Then open the printed URL in a browser.
+    python serve.py [--port N] [--no-browser]
+Then open the printed URL in a browser. (--port: another port than 8765,
+e.g. to try out changes beside a copy that is already running.)
 """
 
 import base64
@@ -215,6 +216,199 @@ def stop_sim_engine():
         proc.kill()
     _sim_log("stopped sim_engine.exe")
     return {"ok": True, "status": "stopped"}
+
+
+# ============================================================
+# TRAFFIC TEST SUITE - testsuite/run_suite.py simulates a day under all three
+# signal modes. The viewer's "Test suite" panel starts a run here, follows it
+# through the run's status.json, and opens its dashboard/heatmap, which this
+# server serves read-only under /testsuite-results/<run>/. A run is its own
+# process: it keeps going if this server stops, and the panel picks it up
+# again from status.json.
+# ============================================================
+TESTSUITE_DIR = os.path.join(HERE, "testsuite")
+TESTSUITE_RESULTS_DIR = os.path.join(TESTSUITE_DIR, "results")
+TESTSUITE_SCRIPT = os.path.join(TESTSUITE_DIR, "run_suite.py")
+TESTSUITE_LOG_NAME = "run.log"
+TESTSUITE_MODES = ("default", "emergency", "density")
+_testsuite_lock = threading.Lock()
+TESTSUITE_PROC = None   # (subprocess.Popen, run id) | None
+
+
+def _read_json(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def _pid_alive(pid):
+    if not pid:
+        return False
+    if os.name == "nt":
+        out = subprocess.run(["tasklist", "/FI", f"PID eq {int(pid)}", "/NH"], capture_output=True, text=True).stdout
+        return str(int(pid)) in out
+    try:
+        os.kill(int(pid), 0)
+        return True
+    except OSError:
+        return False
+
+
+def testsuite_run_info(run_id, check_alive=True):
+    """One run, as the panel lists it."""
+    run_dir = os.path.join(TESTSUITE_RESULTS_DIR, run_id)
+    results = _read_json(os.path.join(run_dir, "results.json"))
+    status = _read_json(os.path.join(run_dir, "status.json")) or {}
+    info = {"id": run_id, "phase": status.get("phase") or ("done" if results else "unknown"),
+            "settings": (results or {}).get("settings") or status.get("settings") or {},
+            "startedAt": ((results or {}).get("testRun") or {}).get("startedAt") or status.get("startedAt"),
+            "hasDashboard": os.path.exists(os.path.join(run_dir, "dashboard.html")),
+            "hasHeatmap": os.path.exists(os.path.join(run_dir, "heatmap.html")),
+            "error": status.get("error")}
+    if results:
+        info["phase"] = "done"
+        info["summary"] = {m: {"label": v.get("label"), "avgTripMin": v.get("avgTripMin"),
+                               "avgResponseMin": (v.get("emergency") or {}).get("avgResponseMin")}
+                           for m, v in (results.get("modes") or {}).items()}
+    elif info["phase"] not in ("done", "failed", "stopped") and check_alive:
+        # Still running, unless its process is gone.
+        if not _pid_alive(status.get("pid")):
+            info["phase"] = "stopped"
+    if info["phase"] not in ("done", "failed", "stopped", "unknown"):
+        info["progress"] = {k: status.get(k) for k in ("modes", "etaSec", "elapsedSec", "planned", "updatedAt")}
+    return info
+
+
+def testsuite_list():
+    if not os.path.isdir(TESTSUITE_RESULTS_DIR):
+        return []
+    runs = []
+    for name in sorted(os.listdir(TESTSUITE_RESULTS_DIR), reverse=True):
+        if os.path.isdir(os.path.join(TESTSUITE_RESULTS_DIR, name)):
+            runs.append(testsuite_run_info(name, check_alive=False))
+    return runs
+
+
+def testsuite_options():
+    cities = []
+    data = _read_json(MAP_DATA_PATH) or {}
+    for a in data.get("areas") or []:
+        if a.get("kind") == "jurisdiction" and a.get("polygon"):
+            cities.append(a.get("name") or a.get("id"))
+    return {"cities": sorted(set(cities), key=str.lower), "modes": list(TESTSUITE_MODES), "cpus": os.cpu_count() or 1}
+
+
+def testsuite_active():
+    """The run in progress, if any (started here or still running from before)."""
+    with _testsuite_lock:
+        if TESTSUITE_PROC and TESTSUITE_PROC[0].poll() is None:
+            info = testsuite_run_info(TESTSUITE_PROC[1], check_alive=False)
+            if info["phase"] in ("unknown", "stopped"):  # it has not written its status yet
+                info["phase"] = "starting"
+            return info
+    for run in testsuite_list():
+        if run["phase"] not in ("done", "failed", "stopped", "unknown"):
+            info = testsuite_run_info(run["id"])
+            if info["phase"] not in ("done", "failed", "stopped", "unknown"):
+                return info
+    return None
+
+
+def testsuite_last_failure():
+    """The run started from here, if it ended in an error before it could
+    record one in its own folder (a bad setting, say): its id and log."""
+    with _testsuite_lock:
+        if not TESTSUITE_PROC or TESTSUITE_PROC[0].poll() in (None, 0):
+            return None
+        run_id = TESTSUITE_PROC[1]
+    if os.path.exists(os.path.join(TESTSUITE_RESULTS_DIR, run_id, "status.json")):
+        return None  # the run's own status says what happened
+    return {"id": run_id, "log": testsuite_log_tail(run_id)}
+
+
+def testsuite_start(opts):
+    global TESTSUITE_PROC
+    if testsuite_active():
+        return {"ok": False, "error": "a test run is already in progress - wait for it or stop it first"}
+    try:
+        max_vehicles = int(opts.get("maxVehicles", 5000))
+        hours = float(opts.get("hours", 18))
+        seed = int(opts.get("seed", 42))
+        commute = float(opts.get("commuteShare", 0.6))
+        incidents = float(opts.get("incidentsPerHour", 4))
+        speed = str(opts.get("speed", "max")).strip().lower()
+        city = str(opts.get("city") or "all").strip()
+        modes = [m for m in (opts.get("modes") or TESTSUITE_MODES) if m in TESTSUITE_MODES]
+    except (TypeError, ValueError) as e:
+        return {"ok": False, "error": f"bad setting: {e}"}
+    if not 1 <= max_vehicles <= 20000:
+        return {"ok": False, "error": "peak vehicles must be between 1 and 20000"}
+    if not 0.25 <= hours <= 18:
+        return {"ok": False, "error": "hours must be between 0.25 and 18"}
+    if not 0 <= commute <= 1 or not 0 <= incidents <= 60:
+        return {"ok": False, "error": "commute share must be 0-1 and incidents per hour 0-60"}
+    if speed != "max":
+        try:
+            if float(speed.rstrip("x")) <= 0:
+                raise ValueError
+        except ValueError:
+            return {"ok": False, "error": "speed must be a number (times real time) or 'max'"}
+    if not modes:
+        return {"ok": False, "error": "choose at least one signal mode"}
+    if city.lower() != "all" and city not in testsuite_options()["cities"]:
+        return {"ok": False, "error": f"no city called '{city}' on the map"}
+
+    run_id = time.strftime("%Y-%m-%d_%H-%M-%S")
+    argv = [sys.executable, "-u", TESTSUITE_SCRIPT, "--run-id", run_id, "--no-open",
+            "--max-vehicles", str(max_vehicles), "--city", city, "--speed", speed, "--hours", str(hours),
+            "--seed", str(seed), "--commute-share", str(commute), "--incidents-per-hour", str(incidents),
+            "--modes", ",".join(modes)]
+    os.makedirs(TESTSUITE_RESULTS_DIR, exist_ok=True)
+    log_path = os.path.join(TESTSUITE_RESULTS_DIR, f".{run_id}.{TESTSUITE_LOG_NAME}")
+    flags = (subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW) if os.name == "nt" else 0
+    with open(log_path, "w", encoding="utf-8") as log:
+        proc = subprocess.Popen(argv, cwd=HERE, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                                creationflags=flags)
+    with _testsuite_lock:
+        TESTSUITE_PROC = (proc, run_id)
+    print(f"[testsuite] started run {run_id} (pid {proc.pid})", flush=True)
+    return {"ok": True, "runId": run_id}
+
+
+def testsuite_stop():
+    active = testsuite_active()
+    if not active:
+        return {"ok": True, "status": "not-running"}
+    run_dir = os.path.join(TESTSUITE_RESULTS_DIR, active["id"])
+    status = _read_json(os.path.join(run_dir, "status.json")) or {}
+    pid = status.get("pid")
+    if pid:
+        if os.name == "nt":  # the run and the engines it started
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(int(pid))], capture_output=True)
+        else:
+            try:
+                os.killpg(os.getpgid(int(pid)), 15)
+            except OSError:
+                pass
+    status["phase"] = "stopped"
+    try:
+        with open(os.path.join(run_dir, "status.json"), "w", encoding="utf-8") as f:
+            json.dump(status, f)
+    except OSError:
+        pass
+    print(f"[testsuite] stopped run {active['id']}", flush=True)
+    return {"ok": True, "status": "stopped", "runId": active["id"]}
+
+
+def testsuite_log_tail(run_id, lines=12):
+    path = os.path.join(TESTSUITE_RESULTS_DIR, f".{run_id}.{TESTSUITE_LOG_NAME}")
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return f.read()[-6000:].splitlines()[-lines:]
+    except OSError:
+        return []
 
 
 # ============================================================
@@ -475,6 +669,15 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         # a sibling of front-end/ rather than inside it, so it needs its own
         # base directory instead of the cwd-relative default.
         url_path = path.split("?", 1)[0].split("#", 1)[0]
+        if url_path.startswith("/testsuite-results/"):
+            # Finished runs' pages and data, read-only (GET only reaches here).
+            stripped = path[len("/testsuite-results"):] or "/"
+            saved_directory = self.directory
+            self.directory = TESTSUITE_RESULTS_DIR
+            try:
+                return super().translate_path(stripped)
+            finally:
+                self.directory = saved_directory
         if url_path == "/icons" or url_path.startswith("/icons/"):
             stripped = path[len("/icons"):] or "/"
             saved_directory = self.directory
@@ -496,6 +699,16 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return
         if self.path == "/api/sim/status":
             self._send_json(200, {"ok": True, **sim_engine_status()})
+            return
+        if self.path == "/api/testsuite/runs":
+            self._send_json(200, {"ok": True, "runs": testsuite_list(), "active": testsuite_active(),
+                                  "lastFailure": testsuite_last_failure(), **testsuite_options()})
+            return
+        if self.path == "/api/testsuite/status":
+            active = testsuite_active()
+            if active:
+                active["log"] = testsuite_log_tail(active["id"])
+            self._send_json(200, {"ok": True, "active": active, "lastFailure": testsuite_last_failure()})
             return
         super().do_GET()
 
@@ -687,6 +900,22 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 self._send_json(400, {"ok": False, "error": str(e)})
             return
 
+        if self.path == "/api/testsuite/start":
+            try:
+                length = int(self.headers.get("Content-Length", 0))
+                raw = self.rfile.read(length) if length else b"{}"
+                self._send_json(200, testsuite_start(json.loads(raw) if raw.strip() else {}))
+            except Exception as e:
+                self._send_json(400, {"ok": False, "error": str(e)})
+            return
+
+        if self.path == "/api/testsuite/stop":
+            try:
+                self._send_json(200, testsuite_stop())
+            except Exception as e:
+                self._send_json(400, {"ok": False, "error": str(e)})
+            return
+
         if self.path == "/api/upload-icon":
             try:
                 length = int(self.headers.get("Content-Length", 0))
@@ -775,6 +1004,12 @@ class Server(socketserver.ThreadingMixIn, socketserver.TCPServer):
 
 
 def main():
+    global PORT
+    args = sys.argv[1:]
+    if "--port" in args:
+        PORT = int(args[args.index("--port") + 1])
+    if "--no-browser" in args:
+        os.environ["FEAR_OPEN_BROWSER"] = "0"
     os.chdir(FRONTEND_DIR)
     run_ch_preprocess()  # make sure the CH is fresh before we even start serving
     with Server(("127.0.0.1", PORT), Handler) as httpd:

@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <functional>
 #include <optional>
+#include <limits>
 #include <queue>
 #include <string>
 #include <unordered_map>
@@ -153,14 +154,21 @@ static std::vector<RouteStep> resolveRoute(const RoadGraph& rg, const ChGraph& c
 // steps on the same scale (see liveWeightedRemainingCost) - what makes it
 // possible to ask "is switching actually worth it", not just "does the
 // alternative look nonzero-better".
-static double liveEdgeCost(const RoadGraph& rg, bool isJunction, int edgeIndex) {
+static double liveEdgeCost(const RoadGraph& rg, bool isJunction, int edgeIndex, const std::vector<float>* liveSpeeds = nullptr) {
     if (isJunction) {
         const JunctionEdge& je = rg.junctionEdges[edgeIndex];
         return je.lengthM / std::max(0.1, je.speedMps);
     }
     const ChainEdge& ce = rg.chainEdges[edgeIndex];
-    double liveSpeed = (size_t)edgeIndex < rg.chainEdgeLiveSpeed.size() ? (double)rg.chainEdgeLiveSpeed[edgeIndex] : ce.freeFlowSpeedMps;
-    return ce.lengthM / std::max(2.0, liveSpeed); // floored, not infinite - a jam is strongly penalized, never impossible
+    const std::vector<float>& live = liveSpeeds ? *liveSpeeds : rg.chainEdgeLiveSpeed;
+    double liveSpeed = (size_t)edgeIndex < live.size() ? (double)live[edgeIndex] : ce.freeFlowSpeedMps;
+    // Floored, not infinite: a jam is strongly penalized, never impossible.
+    // The floor is low (0.25 m/s, a queue creeping forward) so that standing
+    // traffic costs what it really does: at the old 2 m/s a stopped 17 m link
+    // looked like 8.5 s of delay, nobody stuck in a gridlocked one-way ring
+    // ever found it worth taking another exit, and the ring never cleared.
+    // Capped at 1.5x the limit, the fastest liveWeightedRoute's estimate allows for.
+    return ce.lengthM / std::max(0.25, std::min(liveSpeed, 1.5 * ce.freeFlowSpeedMps));
 }
 
 // Live-weighted cost of an already-resolved route's steps from fromIdx
@@ -173,38 +181,71 @@ static double liveWeightedRemainingCost(const RoadGraph& rg, const std::vector<R
     return cost;
 }
 
-static std::vector<RouteStep> liveWeightedRoute(const RoadGraph& rg, const std::string& startId, const std::string& destId, std::string& err, double* outCost = nullptr) {
+// A* rather than plain Dijkstra: straight-line distance at the fastest speed
+// any edge allows can never overestimate the remaining cost, so the route
+// found is still the cheapest. The work arrays are kept between calls (one
+// set per thread) and only the touched entries are reset, since a day-long
+// run makes hundreds of thousands of reroutes.
+// maxCost: only a route cheaper than this is wanted (a reroute must beat the
+// current plan clearly), so nothing that cannot get under it is explored and
+// an empty route comes back when none can.
+// liveSpeeds: a copy of rg.chainEdgeLiveSpeed to price edges with, for a
+// search running while the simulation goes on (nullptr = the live values).
+// Fastest any edge can be, for the straight-line part of the estimate.
+static double liveRouteTopSpeed(const RoadGraph& rg) {
+    double v = 2.0;
+    for (const auto& ce : rg.chainEdges) v = std::max(v, 1.5 * ce.freeFlowSpeedMps);
+    for (const auto& je : rg.junctionEdges) v = std::max(v, je.speedMps);
+    return v;
+}
+
+static std::vector<RouteStep> liveWeightedRoute(const RoadGraph& rg, const std::string& startId, const std::string& destId, std::string& err, double* outCost = nullptr, double maxCost = 1e30,
+                                                 const std::vector<float>* liveSpeeds = nullptr) {
     auto sIt = rg.indexOf.find(startId), dIt = rg.indexOf.find(destId);
     if (sIt == rg.indexOf.end() || dIt == rg.indexOf.end()) { err = "start/end node not in road graph"; return {}; }
     int start = sIt->second, dest = dIt->second;
     if (start == dest) return {};
 
     const double INF = 1e30;
-    std::vector<double> dist(rg.nodeId.size(), INF);
-    std::vector<int> cameFrom(rg.nodeId.size(), -1);
-    std::vector<OutEdgeRef> cameEdge(rg.nodeId.size(), {false, -1});
-    using PQItem = std::pair<double, int>;
+    const size_t n = rg.nodeId.size();
+    thread_local const RoadGraph* forGraph = nullptr;
+    thread_local double topSpeed = 1.0;
+    thread_local std::vector<double> dist;
+    thread_local std::vector<int> cameFrom;
+    thread_local std::vector<OutEdgeRef> cameEdge;
+    thread_local std::vector<int> touched;
+    if (forGraph != &rg || dist.size() != n) {
+        forGraph = &rg; topSpeed = liveRouteTopSpeed(rg);
+        dist.assign(n, INF); cameFrom.assign(n, -1); cameEdge.assign(n, {false, -1});
+    }
+    for (int i : touched) { dist[i] = INF; cameFrom[i] = -1; }
+    touched.clear();
+    const double dx0 = rg.nodeX[dest], dy0 = rg.nodeY[dest];
+    auto h = [&](int i) { return std::hypot(rg.nodeX[i] - dx0, rg.nodeY[i] - dy0) / topSpeed; };
+
+    using PQItem = std::pair<double, int>; // (cost so far + estimate, node)
     std::priority_queue<PQItem, std::vector<PQItem>, std::greater<PQItem>> pq;
-    dist[start] = 0.0;
-    pq.push({0.0, start});
+    dist[start] = 0.0; touched.push_back(start);
+    if (h(start) >= maxCost) { err = "no route under the cost limit"; return {}; }
+    pq.push({h(start), start});
     while (!pq.empty()) {
-        auto [d, u] = pq.top();
+        auto [f, u] = pq.top();
         pq.pop();
-        if (d > dist[u]) continue; // stale entry, already improved
+        if (f > dist[u] + h(u) + 1e-9) continue; // stale entry, already improved
         if (u == dest) break;
         for (const OutEdgeRef& oe : rg.outAdj[u]) {
             int v = oe.isJunction ? rg.junctionEdges[oe.index].to : rg.chainEdges[oe.index].to;
-            double w = liveEdgeCost(rg, oe.isJunction, oe.index);
-            double nd = d + w;
-            if (nd < dist[v]) {
+            double nd = dist[u] + liveEdgeCost(rg, oe.isJunction, oe.index, liveSpeeds);
+            if (nd < dist[v] && nd + h(v) < maxCost) {
+                if (dist[v] >= INF) touched.push_back(v);
                 dist[v] = nd;
                 cameFrom[v] = u;
                 cameEdge[v] = oe;
-                pq.push({nd, v});
+                pq.push({nd + h(v), v});
             }
         }
     }
-    if (dist[dest] >= INF) { err = "no live-weighted route found between " + startId + " and " + destId; return {}; }
+    if (dist[dest] >= maxCost) { err = "no live-weighted route found between " + startId + " and " + destId; return {}; }
     if (outCost) *outCost = dist[dest];
 
     std::vector<RouteStep> steps;
@@ -369,6 +410,13 @@ struct TripSpec {
     double aggressiveness = -1.0, calmness = -1.0; // 0..1, optional; derived from the trip when absent - see makeDriver
     double height = -1.0, weightKg = -1.0, driverAge = -1.0, responseTimeSec = -1.0;
     std::string homeAmenityId, homeDepotName; // empty = not an emergency-capable type / no depot assigned
+    // A day of traffic (generate_vehicles.py): when the trip is due to leave,
+    // seconds after the start of the run (-1 = whenever there is room), why
+    // it is made, and who makes it - the same person drives out and back.
+    double departSec = -1.0;
+    std::string purpose;
+    int personId = -1;
+    bool emergency = false; // dispatched to an incident: drives there, then back to homeAmenityId
 };
 
 static std::vector<TripSpec> loadTrips(const JsonValue& root) {
@@ -394,6 +442,11 @@ static std::vector<TripSpec> loadTrips(const JsonValue& root) {
         t.responseTimeSec = v.num("responseTimeSec").value_or(-1.0);
         t.homeAmenityId = v.str("homeAmenityId").value_or("");
         t.homeDepotName = v.str("homeDepotName").value_or("");
+        t.departSec = v.num("departSec").value_or(-1.0);
+        t.purpose = v.str("purpose").value_or("");
+        t.personId = (int)v.num("personId").value_or(t.id);
+        const JsonValue* em = v.find("emergency");
+        t.emergency = em && em->type == JsonValue::Type::Bool && em->boolVal && isEmergencyCapable(t.vehicleType);
         out.push_back(std::move(t));
     }
     return out;
@@ -409,7 +462,8 @@ static std::vector<TripSpec> loadTrips(const JsonValue& root) {
 //     grows while held up and makes them act more aggressively until traffic
 //     flows again; a calm driver also lets others merge.
 //
-// Seeded from the trip id, so the same trip always has the same driver.
+// Seeded from the person (or, failing that, the trip id), so the same person
+// always drives the same way.
 // ---------------------------------------------------------------------------
 struct DriverProfile {
     double aggressiveness = 0.5, calmness = 0.5;
@@ -426,7 +480,9 @@ static double hash01(uint32_t id, uint32_t salt) {
     return h / 4294967295.0;
 }
 
-static DriverProfile makeDriver(const TripSpec& t) {
+static DriverProfile makeDriver(const TripSpec& trip) {
+    TripSpec t = trip;
+    if (trip.personId >= 0) t.id = trip.personId;
     auto clamp01 = [](double v) { return std::max(0.0, std::min(1.0, v)); };
     auto bell = [&](uint32_t salt) { return (hash01(t.id, salt) + hash01(t.id, salt + 1) + hash01(t.id, salt + 2)) / 3.0; }; // 0..1, mean 0.5
     double mean = 0.5;
@@ -460,8 +516,18 @@ struct Crossing {
     double latIn = 0, latOut = 0, prog = 0, enteredAt = 0;
 };
 
+// Running totals for one trip, for the test-suite report (day_report.hpp).
+struct TripRecord {
+    double distM = 0, crawlSec = 0, stoppedSec = 0, redWaitSec = 0, freeFlowSec = 0;
+    int stops = 0;
+    int lastJunctionStep = -1; // route step of the last junction counted as driven through
+    bool moving = false;
+};
+
 struct Vehicle {
     int id = -1;
+    int tripIdx = -1;                 // which TripSpec this slot is driving (-1 for a GPS-tracked vehicle)
+    TripRecord rec;
     std::string vehicleType;
     double length = 4.5, width = 1.8, maxSpeedMps = 38.9;
     double aMax = 2.5, bComfort = 3.0, headwayT = 1.4, minGap = 2.0;

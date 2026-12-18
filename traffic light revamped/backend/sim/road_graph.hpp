@@ -238,6 +238,7 @@ struct JunctionInfo {
     std::string densityWay;
     double densitySince = -1.0;
     std::string densityPending;
+    double densityPendingSince = -1.0;
     // This junction's own JunctionEdges, by index into rg.junctionEdges -
     // filled in buildRoadGraph.
     std::vector<int> edgeIndices;

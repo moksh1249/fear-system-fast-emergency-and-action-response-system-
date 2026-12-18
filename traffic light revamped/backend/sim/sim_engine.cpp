@@ -6,6 +6,16 @@
 //   sim_engine.exe <map_data.json> <map_data.ch.bin> <vehicles.json>
 //                  [--sim-seconds N] [--concurrency N] [--ramp-seconds N]
 //                  [--stats-interval N] [--track-vehicle ID]
+//                  [--schedule] [--report DIR] [--pace X]
+//
+//   --schedule   start each trip at its departSec (a day from
+//                generate_vehicles.py) instead of whenever there is room;
+//                --concurrency is then the most vehicles on the road at once
+//                and trips due while it is full wait to leave.
+//   --report DIR write the test-suite report there (see day_report.hpp).
+//   --pace X     headless only: run no faster than X times real time.
+//   --threads N  threads for route searches (default 1); results do not
+//                depend on it.
 //
 // What this does:
 //   - Loads the road network straight from map_data.json (nodes/ways/tags) -
@@ -99,6 +109,8 @@
 #include "road_graph.hpp"
 #include "vehicles.hpp"
 #include "traffic_model.hpp"
+#include "day_report.hpp"
+#include "worker_pool.hpp"
 
 using Clock = std::chrono::steady_clock;
 static double elapsedMs(Clock::time_point t0) {
@@ -941,7 +953,9 @@ static void handleCommand(const std::string& text, WsClient& fromClient, double&
                 for (size_t i = 0; i < dispatchedList.size(); ++i) {
                     if (i) ack += ",";
                     ack += "{\"id\":"; ack += std::to_string(dispatchedList[i].first);
-                    const TripSpec& dt = trips[dispatchedList[i].second];
+                    const Vehicle& dv = vehicles[dispatchedList[i].second];
+                    if (dv.tripIdx < 0) { ack += "}"; continue; }
+                    const TripSpec& dt = trips[dv.tripIdx];
                     // "the hospital the ambulance is taking the patient to" -
                     // known from the moment of dispatch (its assigned home
                     // depot never changes), so the client can show/mark it
@@ -1154,11 +1168,15 @@ int main(int argc, char** argv) {
         std::cerr << "usage: sim_engine <map_data.json> <map_data.ch.bin> <vehicles.json> "
                      "[--sim-seconds N] [--concurrency N] [--ramp-seconds N] [--stats-interval N] "
                      "[--track-vehicle ID] [--port N] [--speed N] [--headless] "
-                     "[--signal-mode default|emergency|density] [--mode simulation|realistic]\n";
+                     "[--signal-mode default|emergency|density] [--mode simulation|realistic] "
+                     "[--schedule] [--report DIR] [--pace X] [--threads N]\n";
         return 2;
     }
     std::string mapPath = argv[1], chPath = argv[2], vehiclesPath = argv[3];
-    double simSeconds = 300, rampSeconds = 60, statsInterval = 10, speedMultiplier = 1.0;
+    double simSeconds = 300, rampSeconds = 60, statsInterval = 10, speedMultiplier = 1.0, pace = 0.0;
+    bool schedule = false;
+    int threads = 1;
+    std::string reportDir;
     long long concurrency = -1;
     int trackId = -1, port = 8766;
     bool headless = false; // --headless skips the websocket server + real-time pacing (Phase 2's original mode - runs flat out, for scripted testing)
@@ -1182,6 +1200,10 @@ int main(int argc, char** argv) {
         else if (a == "--port") port = std::stoi(nextVal(a.c_str()));
         else if (a == "--speed") speedMultiplier = std::max(0.1, std::min(24.0, std::stod(nextVal(a.c_str()))));
         else if (a == "--headless") headless = true;
+        else if (a == "--schedule") schedule = true;
+        else if (a == "--report") reportDir = nextVal(a.c_str());
+        else if (a == "--pace") pace = std::stod(nextVal(a.c_str()));
+        else if (a == "--threads") threads = std::max(1, std::min(64, std::stoi(nextVal(a.c_str()))));
         else if (a == "--signal-mode") signalMode = signalModeFromString(nextVal(a.c_str()));
         else if (a == "--mode") simMode = simModeFromString(nextVal(a.c_str()));
         else { std::cerr << "unknown argument: " << a << "\n"; return 2; }
@@ -1233,16 +1255,34 @@ int main(int argc, char** argv) {
         // id (from fear_backend, a string like "FV-XXXXXX") currently owns
         // which reserved index, so a repeat GPS fix for the same vehicle
         // reuses its existing slot instead of allocating a new one.
-        const size_t liveVehicleSlotBase = trips.size();
+        // Vehicles live in a pool of slots, reused as trips end: a day can hold
+        // hundreds of thousands of trips but only `concurrency` (plus a few
+        // emergency vehicles, which never wait for room) are driving at once.
+        const long long EMERGENCY_RESERVE = 64;
+        const size_t poolSize = (size_t)std::min<long long>((long long)trips.size(), std::min<long long>(concurrency, 20000) + EMERGENCY_RESERVE);
+        std::vector<size_t> freeSlots;
+        for (size_t i = poolSize; i-- > 0;) freeSlots.push_back(i);
+        const size_t liveVehicleSlotBase = poolSize;
         const int MAX_LIVE_VEHICLES = 64;
         std::unordered_map<std::string, int> liveSlotByExternalId;
         // Mirrors simMode as of the previous tick, so the main loop can act
         // once on a mode CHANGE (see step 0.6) rather than every tick.
         SimMode lastSimMode = simMode;
 
-        std::vector<Vehicle> vehicles(trips.size() + MAX_LIVE_VEHICLES);
+        std::vector<Vehicle> vehicles(poolSize + MAX_LIVE_VEHICLES);
+        std::unique_ptr<DayRecorder> recorder;
+        if (!reportDir.empty()) recorder = std::make_unique<DayRecorder>(rg, reportDir, simSeconds);
         const double dt = 1.0 / 20.0;
         long long spawnBudgetPerTick = std::max<long long>(1, (long long)std::ceil((double)concurrency / std::max(1.0, rampSeconds / dt)));
+        if (schedule) spawnBudgetPerTick = 100; // trips leave when due; this only bounds a burst
+        std::deque<size_t> urgent; // emergency trips due to leave: they do not wait for room
+        // Reroute searches chosen on one tick run in the background and are
+        // applied on the next (see step 5.6).
+        struct Reroute { Vehicle* v; int tripIdx; size_t routeIdx; std::string from, to; double currentCost, newCost; std::vector<RouteStep> route; };
+        std::vector<Reroute> reroutes;
+        std::vector<float> rerouteSpeeds; // the live speeds the searches price edges with
+        WorkerPool pool(threads); // declared after what its threads use, so it stops first
+        std::unordered_map<size_t, std::vector<RouteStep>> blockedRoute; // route of a trip waiting for room to start
 
         double simClock = 0.0;
         size_t spawnCursor = 0;
@@ -1250,6 +1290,8 @@ int main(int argc, char** argv) {
         long long activeCount = 0, totalSpawned = 0, totalCompleted = 0, totalFailedRoute = 0;
         long long totalStuckVehicles = 0; // distinct vehicles ever stuck >5s - see the integrate step's stuck-detection block
         double nextStatsAt = 0.0, nextTrackAt = 0.0;
+        double nextUntangleAt = 0.0;
+        long long untangled = 0; // vehicles moved out of a standoff (step 5.5)
         bool stopRequested = false;
         double batchAccum = 0.0; // fractional carry for how many sim ticks to run per broadcast, see step 7's own comment
 
@@ -1299,6 +1341,7 @@ int main(int argc, char** argv) {
         std::vector<int> chainEdgeSpeedCount(rg.chainEdges.size(), 0);
 
         bool allDone = false;
+        const auto runStart = Clock::now();
         while (simClock < simSeconds && !stopRequested && !allDone) {
             auto tickWallStart = Clock::now();
             if (!headless) server.pump([&](const std::string& text, WsClient& fc) { handleCommand(text, fc, speedMultiplier, stopRequested, signalMode, vehicles, rg, chg, trips, depotNodeByAmenityId, simClock, liveVehicleSlotBase, MAX_LIVE_VEHICLES, liveSlotByExternalId, simMode); });
@@ -1349,7 +1392,7 @@ int main(int argc, char** argv) {
                 if (simMode == SimMode::Realistic) {
                     // Realistic means "the map shows the physical world only",
                     // so every synthetic manifest vehicle comes off the road
-                    // right now. Only the ordinary trip range [0, trips.size())
+                    // right now. Only the vehicle pool [0, liveVehicleSlotBase)
                     // is swept: the reserved live-vehicle tail beyond it holds
                     // the real GPS-tracked vehicles, which are exactly what this
                     // mode exists to show.
@@ -1358,10 +1401,11 @@ int main(int argc, char** argv) {
                         Vehicle& sv = vehicles[vi];
                         if (!sv.active || sv.externallyTracked) continue;
                         sv = Vehicle{};
+                        freeSlots.push_back(vi);
                         purged++;
                     }
                     activeCount = std::max<long long>(0, activeCount - purged);
-                    spawnRetryQueue.clear();
+                    spawnRetryQueue.clear(); blockedRoute.clear();
                     std::cerr << "[sim] realistic mode: removed " << purged
                               << " synthetic vehicle(s); map now shows GPS-tracked vehicles only" << "\n";
                 } else {
@@ -1370,7 +1414,7 @@ int main(int argc, char** argv) {
                     // part-consumed trip list that would leave the road nearly
                     // empty for the rest of the run.
                     spawnCursor = 0;
-                    spawnRetryQueue.clear();
+                    spawnRetryQueue.clear(); blockedRoute.clear();
                     std::cerr << "[sim] simulation mode: respawning from the vehicle manifest" << "\n";
                 }
                 lastSimMode = simMode;
@@ -1395,10 +1439,13 @@ int main(int argc, char** argv) {
             auto trySpawnIndex = [&](size_t idx) -> bool {
                 const TripSpec& t = trips[idx];
                 std::string err;
-                std::vector<RouteStep> route = resolveRoute(rg, chg, t.startNodeId, t.endNodeId, err);
+                std::vector<RouteStep> route;
+                if (auto cached = blockedRoute.find(idx); cached != blockedRoute.end()) { route = std::move(cached->second); blockedRoute.erase(cached); }
+                else route = resolveRoute(rg, chg, t.startNodeId, t.endNodeId, err);
                 if (route.empty()) {
                     totalSpawned++;
                     totalFailedRoute++;
+                    if (recorder) recorder->trip(t, nullptr, "noRoute", -1.0);
                     std::cerr << "[sim] WARN vehicle " << t.id << " route failed: " << err << "\n";
                     return true;
                 }
@@ -1410,11 +1457,13 @@ int main(int argc, char** argv) {
                     if (!route[0].isJunction) lat = traffic.laneCentre(rg.chainEdges[route[0].edgeIndex], l, probe);
                     placed = spawnedOn.count({route[0].isJunction, route[0].edgeIndex}) == 0 && traffic.startIsFree(route, lat, t.width, t.length);
                 }
-                if (!placed) return false; // blocked - caller re-queues
+                if (!placed || freeSlots.empty()) { blockedRoute[idx] = std::move(route); return false; } // blocked - caller re-queues
                 spawnedOn.insert({route[0].isJunction, route[0].edgeIndex});
                 totalSpawned++;
-                Vehicle& v = vehicles[idx];
+                Vehicle& v = vehicles[freeSlots.back()];
+                freeSlots.pop_back();
                 v = Vehicle{};
+                v.tripIdx = (int)idx;
                 v.driver = probe.driver;
                 v.id = t.id; v.vehicleType = t.vehicleType; v.length = t.length; v.width = t.width;
                 v.maxSpeedMps = t.maxSpeedKmh / 3.6;
@@ -1427,7 +1476,9 @@ int main(int argc, char** argv) {
                 if (v.route[0].isJunction) traffic.enterJunction(v, 0, 0, 0, 0, simClock);
                 v.spawnSimTime = simClock; v.waitTimeSec = 0; v.arrivalAtStopLineTime = -1;
                 v.homeAmenityId = t.homeAmenityId;
-                v.emergency = false; v.emergencyPhase = 0; v.dispatchTime = -1; v.incidentArrivalTime = -1;
+                v.emergency = t.emergency; v.emergencyPhase = t.emergency ? 1 : 0;
+                v.dispatchTime = t.emergency ? (schedule && t.departSec >= 0 ? t.departSec : simClock) : -1; v.incidentArrivalTime = -1;
+                if (recorder) v.rec.freeFlowSec = recorder->freeFlowSec(v.route, 0, v.maxSpeedMps);
                 v.autoDotOn = false; v.autoDotSince = -1;
                 // Live-traffic rerouting - destNodeId anchors every future
                 // reroute to the SAME destination. nextRerouteAt is
@@ -1461,14 +1512,22 @@ int main(int argc, char** argv) {
             // already on the road are not left to finish their trips either:
             // step 0.6 above removes them the moment the mode is entered.
             if (simMode != SimMode::Realistic) {
-                size_t retryRounds = spawnRetryQueue.size();
+                if (schedule) // trips whose time has come join the queue to leave
+                    for (; spawnCursor < trips.size() && trips[spawnCursor].departSec <= simClock; ++spawnCursor)
+                        (trips[spawnCursor].emergency ? urgent : spawnRetryQueue).push_back(spawnCursor);
+                for (size_t i = 0, n = urgent.size(); i < n; ++i) {
+                    size_t idx = urgent.front();
+                    urgent.pop_front();
+                    if (!trySpawnIndex(idx)) urgent.push_back(idx);
+                }
+                size_t retryRounds = std::min<size_t>(spawnRetryQueue.size(), 400);
                 for (size_t i = 0; i < retryRounds && activeCount < concurrency && spawnedThisTick < spawnBudgetPerTick; ++i) {
                     size_t idx = spawnRetryQueue.front();
                     spawnRetryQueue.pop_front();
                     if (trySpawnIndex(idx)) spawnedThisTick++;
                     else spawnRetryQueue.push_back(idx);
                 }
-                while (activeCount < concurrency && spawnCursor < trips.size() && spawnedThisTick < spawnBudgetPerTick) {
+                while (!schedule && activeCount < concurrency && spawnCursor < trips.size() && spawnedThisTick < spawnBudgetPerTick) {
                     size_t idx = spawnCursor++;
                     if (trySpawnIndex(idx)) spawnedThisTick++;
                     else spawnRetryQueue.push_back(idx);
@@ -1618,10 +1677,15 @@ int main(int argc, char** argv) {
             // previous tick) adds its own waiting time to its approach's weight.
             // One approach is served at a time: it keeps the green for at least
             // MIN while it has traffic and at most MAX while others wait; the
-            // next one starts only when the junction is clear of the last.
+            // next one starts once the junction is clear of the last, or after
+            // CLEARANCE at most, as a real controller's yellow and all-red
+            // would: a vehicle stalled in the junction behind a full exit must
+            // not hold every approach on red. (Drivers still check their path
+            // is clear before they go - see TrafficModel::pathClear.)
             if (signalMode == SignalMode::Density) {
                 constexpr double DENSITY_MIN_GREEN_SEC = 6.0;
                 constexpr double DENSITY_MAX_GREEN_SEC = 30.0;
+                constexpr double DENSITY_CLEARANCE_SEC = 6.0;
                 for (auto& v : vehicles) {
                     if (!v.active || !v.autoDotOn || !v.nextJ) continue;
                     const JunctionEdge& je = rg.junctionEdges[v.route[v.nextJ].edgeIndex];
@@ -1645,9 +1709,11 @@ int main(int argc, char** argv) {
                     double held = jn.densitySince < 0 ? 1e9 : simClock - jn.densitySince;
                     bool change = !next.empty() && (jn.densityWay.empty() || !jn.densityPending.empty()
                                   || (!currentInUse && held >= DENSITY_MIN_GREEN_SEC) || held >= DENSITY_MAX_GREEN_SEC);
-                    if (!change) { jn.densityPending.clear(); continue; }
-                    if (traffic.clearOfOthers(j, next)) { jn.densityWay = next; jn.densitySince = simClock; jn.densityPending.clear(); }
-                    else jn.densityPending = next; // shown as yellow until the junction has emptied
+                    if (!change) { jn.densityPending.clear(); jn.densityPendingSince = -1; continue; }
+                    if (jn.densityPending.empty()) jn.densityPendingSince = simClock;
+                    if (traffic.clearOfOthers(j, next) || simClock - jn.densityPendingSince >= DENSITY_CLEARANCE_SEC) {
+                        jn.densityWay = next; jn.densitySince = simClock; jn.densityPending.clear(); jn.densityPendingSince = -1;
+                    } else jn.densityPending = next; // shown as yellow until the junction has emptied
                 }
             }
 
@@ -1689,6 +1755,10 @@ int main(int argc, char** argv) {
                     }
                     if (v.routeIdx + 1 >= v.route.size()) {
                         v.active = false; activeCount--; totalCompleted++;
+                        if (v.tripIdx >= 0) {
+                            if (recorder) recorder->trip(trips[v.tripIdx], &v, "done", simClock);
+                            freeSlots.push_back((size_t)(&v - vehicles.data()));
+                        }
                         auto& ts = completedByType[v.vehicleType];
                         ts.count++; ts.sumTripSec += simClock - v.spawnSimTime;
                         continue;
@@ -1708,6 +1778,77 @@ int main(int argc, char** argv) {
                         }
                     }
                 } else v.stoppedDurationSec = 0.0;
+            }
+
+            if (recorder) recorder->tick(vehicles, simClock, dt, (long long)(spawnRetryQueue.size() + urgent.size()), totalCompleted);
+
+            // 5.5. Standoffs. Now and then a few drivers end up waiting for
+            // each other in a circle (an overtaker nose to nose with somebody
+            // who cannot back off, queues closing a loop round a block) and
+            // nothing in the model can ever free them; everything behind
+            // them stops for good. Real drivers reverse, squeeze past or get
+            // waved through. Here, as in SUMO's "teleport", one of them is
+            // moved on along its own route to the first free place past the
+            // next junction: a member of such a circle after
+            // UNTANGLE_LOOP_SEC, or the head of a queue that has not moved
+            // for UNTANGLE_STUCK_SEC with no red light to explain it.
+            // Counted, and reported as "untangled" in the run summary.
+            if (simClock >= nextUntangleAt) {
+                nextUntangleAt = simClock + 1.0;
+                constexpr double UNTANGLE_LOOP_SEC = 120.0, UNTANGLE_STUCK_SEC = 300.0;
+                auto waiting = [&](int i, double sec) {
+                    const Vehicle& w = vehicles[i];
+                    return w.active && !w.externallyTracked && w.stoppedDurationSec > sec && w.act != Act::RedLight && !w.redAhead;
+                };
+                std::vector<int> chain;
+                std::set<int> landedOn; // roads already used this pass (the per-road lists refresh next tick)
+                for (size_t i = 0; i < vehicles.size(); ++i) {
+                    if (!waiting((int)i, UNTANGLE_LOOP_SEC)) continue;
+                    chain.clear();
+                    int at = (int)i;
+                    while (at >= 0 && chain.size() < 64 && waiting(at, 20.0) && std::find(chain.begin(), chain.end(), at) == chain.end()) {
+                        chain.push_back(at);
+                        at = vehicles[at].heldBy;
+                    }
+                    int pick = -1;
+                    auto loop = std::find(chain.begin(), chain.end(), at);
+                    if (at >= 0 && loop != chain.end()) { // a circle: everyone in it has waited long enough
+                        bool all = true;
+                        for (auto it = loop; it != chain.end(); ++it) all = all && waiting(*it, UNTANGLE_LOOP_SEC);
+                        if (all) pick = *std::max_element(loop, chain.end(), [&](int a, int b) { return vehicles[a].stoppedDurationSec < vehicles[b].stoppedDurationSec; });
+                    } else if (!chain.empty() && waiting(chain.back(), UNTANGLE_STUCK_SEC)) {
+                        pick = chain.back();
+                    }
+                    if (pick < 0) continue;
+                    Vehicle& v = vehicles[pick];
+                    // The first stretch of road past the next junction with room to stand.
+                    bool pastJunction = false;
+                    for (size_t k = v.routeIdx + 1; k < v.route.size(); ++k) {
+                        if (v.route[k].isJunction) { pastJunction = true; continue; }
+                        if (!pastJunction) continue;
+                        std::vector<RouteStep> rest(v.route.begin() + (long)k, v.route.end());
+                        if (landedOn.count(rest[0].edgeIndex)) continue;
+                        const ChainEdge& e = rg.chainEdges[rest[0].edgeIndex];
+                        double lat = 0; bool free = false;
+                        for (int l = 0; l < e.lanesPerDirection && !free; ++l) {
+                            lat = traffic.laneCentre(e, l, v);
+                            free = traffic.startIsFree(rest, lat, v.width, v.length);
+                        }
+                        if (!free) continue;
+                        landedOn.insert(rest[0].edgeIndex);
+                        v.route = std::move(rest);
+                        v.routeIdx = 0; v.distAlongEdge = 0; v.speed = 0; v.accel = 0;
+                        v.lat = v.latTarget = lat; v.latVel = 0; v.blinker = 0;
+                        v.overtaking = false; v.headOn = false; v.overtakeVi = -1; v.wedged = 0; v.frustration = 0;
+                        for (auto& c : v.cross) c.valid = false;
+                        v.nextJ = 0; v.admitted = false; v.arrivalAtStopLineTime = -1; v.act = Act::Cruising; v.heldBy = -1;
+                        v.stoppedDurationSec = 0; v.stuckCounted = false;
+                        v.rec.lastJunctionStep = -1; v.rec.moving = false;
+                        v.nextRerouteAt = simClock + 5.0;
+                        untangled++;
+                        break;
+                    }
+                }
             }
 
             // 5.6. Live-traffic rerouting ("the CH path is a suggestion, not
@@ -1738,6 +1879,18 @@ int main(int argc, char** argv) {
             // just rerouted onto it together). Requiring a clear margin means
             // only vehicles with a genuinely worthwhile detour take it.
             const double REROUTE_IMPROVEMENT_FACTOR = 0.85; // must be >=15% cheaper to bother
+            // Last tick's searches: apply those still valid (the vehicle has
+            // not moved on to the next road or committed to a manoeuvre).
+            pool.wait();
+            for (auto& rr : reroutes) {
+                Vehicle& v = *rr.v;
+                if (!v.active || v.tripIdx != rr.tripIdx || v.routeIdx != rr.routeIdx || v.admitted || v.overtaking) continue;
+                if (rr.route.empty()) continue; // keep the existing route rather than strand the vehicle
+                if (rr.newCost >= rr.currentCost * REROUTE_IMPROVEMENT_FACTOR) continue; // not worth the churn
+                v.route.resize(v.routeIdx + 1);
+                v.route.insert(v.route.end(), rr.route.begin(), rr.route.end());
+            }
+            reroutes.clear();
             for (auto& v : vehicles) {
                 if (!v.active || v.emergency || v.externallyTracked) continue;
                 if (v.route[v.routeIdx].isJunction) continue;
@@ -1747,14 +1900,16 @@ int main(int argc, char** argv) {
                 v.nextRerouteAt = simClock + 30.0;
                 std::string fromNodeId = rg.nodeId[stepToNode(rg, v.route[v.routeIdx])];
                 if (fromNodeId == v.destNodeId) continue;
-                double currentCost = liveWeightedRemainingCost(rg, v.route, v.routeIdx + 1);
-                std::string err;
-                double newCost = 0.0;
-                std::vector<RouteStep> newRoute = liveWeightedRoute(rg, fromNodeId, v.destNodeId, err, &newCost);
-                if (newRoute.empty()) continue; // keep the existing route rather than strand the vehicle
-                if (newCost >= currentCost * REROUTE_IMPROVEMENT_FACTOR) continue; // not worth the churn
-                v.route.resize(v.routeIdx + 1);
-                v.route.insert(v.route.end(), newRoute.begin(), newRoute.end());
+                reroutes.push_back({&v, v.tripIdx, v.routeIdx, fromNodeId, v.destNodeId, liveWeightedRemainingCost(rg, v.route, v.routeIdx + 1), 0.0, {}});
+            }
+            if (!reroutes.empty()) {
+                rerouteSpeeds = rg.chainEdgeLiveSpeed;
+                pool.start(reroutes.size(), [&](size_t i) {
+                    std::string err;
+                    Reroute& rr = reroutes[i];
+                    rr.route = liveWeightedRoute(rg, rr.from, rr.to, err, &rr.newCost,
+                                                 rr.currentCost * REROUTE_IMPROVEMENT_FACTOR, &rerouteSpeeds);
+                });
             }
 
             // 6. Periodic stats + optional single-vehicle speed trace (proof
@@ -1773,7 +1928,8 @@ int main(int argc, char** argv) {
                     checkSummary = " overlaps=" + std::to_string(c.overlaps) + " multiLane=" + std::to_string(c.multiLane) + " abreast=" + std::to_string(c.abreast);
                 }
                 std::cerr << "[sim t=" << std::fixed << std::setprecision(1) << simClock << "s] active=" << nActive
-                          << " spawned=" << totalSpawned << "/" << trips.size() << " completed=" << totalCompleted
+                          << " spawned=" << totalSpawned << "/" << trips.size() << " waiting=" << (spawnRetryQueue.size() + urgent.size())
+                          << " completed=" << totalCompleted
                           << " avgSpeed=" << (nActive ? (sumSpeed / nActive) * 3.6 : 0.0) << "km/h"
                           << " avgTrip=" << (allCount ? allSum / allCount : 0.0) << "s"
                           << " avgAmbTrip=" << avgAmbTrip << "s"
@@ -1782,7 +1938,7 @@ int main(int argc, char** argv) {
                           << " avgTransport=" << (emergencyStats.count ? emergencyStats.sumTransportSec / emergencyStats.count : 0.0) << "s"
                           << " failedRoutes=" << totalFailedRoute
                           << " laneChanges=" << traffic.laneChanges << " overtakes=" << traffic.overtakes
-                          << " viaOncoming=" << traffic.oncomingOvertakes << " redEntries=" << traffic.redEntries << checkSummary
+                          << " viaOncoming=" << traffic.oncomingOvertakes << " redEntries=" << traffic.redEntries << " untangled=" << untangled << checkSummary
                           << (headless ? "" : (" wsClients=" + std::to_string(server.clientCount()))) << "\n";
             }
             if (trackId >= 0 && simClock >= nextTrackAt) {
@@ -1802,7 +1958,7 @@ int main(int argc, char** argv) {
             // and the engine has to stay up waiting for one rather than
             // treating that as end-of-run.
             if (simMode != SimMode::Realistic
-                && activeCount == 0 && spawnCursor >= trips.size() && spawnRetryQueue.empty()) { allDone = true; break; }
+                && activeCount == 0 && spawnCursor >= trips.size() && spawnRetryQueue.empty() && urgent.empty()) { allDone = true; break; }
             } // end of per-tick batch (rep loop)
 
             // 7. Broadcast the latest snapshot and, unless running headless
@@ -1829,6 +1985,9 @@ int main(int argc, char** argv) {
                                                  redlights, autoWeights, completedByType, emergencyStats, totalStuckVehicles, simMode));
                 double elapsed = std::chrono::duration<double>(Clock::now() - tickWallStart).count();
                 if (elapsed < dt) std::this_thread::sleep_for(std::chrono::duration<double>(dt - elapsed));
+            } else if (pace > 0) { // keep to X times real time
+                double ahead = simClock / pace - std::chrono::duration<double>(Clock::now() - runStart).count();
+                if (ahead > 0.002) std::this_thread::sleep_for(std::chrono::duration<double>(ahead));
             }
         }
         // One extra broadcast, explicitly marked final:true, right before the
@@ -1839,6 +1998,23 @@ int main(int argc, char** argv) {
         if (!headless) {
             server.broadcast(buildStateJson(simClock, vehicles, rg, totalSpawned, totalCompleted, trips.size(), signalMode,
                                              redlights, autoWeights, completedByType, emergencyStats, totalStuckVehicles, simMode, /*isFinal=*/true));
+        }
+        if (recorder) {
+            long long unfinished = 0, notStarted = 0;
+            for (auto& v : vehicles)
+                if (v.active && !v.externallyTracked && v.tripIdx >= 0) { recorder->trip(trips[v.tripIdx], &v, "unfinished", -1.0); unfinished++; }
+            for (size_t idx : urgent) { recorder->trip(trips[idx], nullptr, "notStarted", -1.0); notStarted++; }
+            for (size_t idx : spawnRetryQueue) { recorder->trip(trips[idx], nullptr, "notStarted", -1.0); notStarted++; }
+            if (!schedule) // (with --schedule the rest were not due yet)
+                for (size_t idx = spawnCursor; idx < trips.size(); ++idx) { recorder->trip(trips[idx], nullptr, "notStarted", -1.0); notStarted++; }
+            double wall = std::chrono::duration<double>(Clock::now() - runStart).count();
+            std::ostringstream extra;
+            extra << ",\"wallSeconds\":" << wall << ",\"trips\":" << trips.size() << ",\"completed\":" << totalCompleted
+                  << ",\"unfinished\":" << unfinished << ",\"notStarted\":" << notStarted << ",\"noRoute\":" << totalFailedRoute
+                  << ",\"redEntries\":" << traffic.redEntries << ",\"overtakes\":" << traffic.overtakes << ",\"laneChanges\":" << traffic.laneChanges
+                  << ",\"maxOnRoad\":" << concurrency << ",\"untangled\":" << untangled;
+            recorder->finish(simClock, signalModeToString(signalMode), extra.str());
+            std::cerr << "[sim] report written to " << reportDir << "\n";
         }
         if (!headless) std::cerr << "[sim] stopping (t=" << simClock << "s, stopRequested=" << stopRequested << ")\n";
 
@@ -1881,6 +2057,25 @@ int main(int argc, char** argv) {
                 std::cerr << "\n";
             }
             for (auto& [k, n] : why) std::cerr << "  stopped over 60 s, " << k << ": " << n << "\n";
+            if (const char* dump = std::getenv("FEAR_SIM_DUMP")) { // "x,y,radius": every vehicle there, for debugging
+                double dx = 0, dy = 0, dr = 0;
+                if (std::sscanf(dump, "%lf,%lf,%lf", &dx, &dy, &dr) == 3)
+                    for (size_t i = 0; i < vehicles.size(); ++i) {
+                        const Vehicle& v = vehicles[i];
+                        if (!v.active || std::hypot(v.cx - dx, v.cy - dy) > dr) continue;
+                        const RouteStep& s = v.route[v.routeIdx];
+                        std::cerr << "  DUMP #" << i << " " << v.vehicleType << " " << ACT[(int)v.act] << " held=" << v.heldBy
+                                  << " v=" << v.speed << " stopped=" << (int)v.stoppedDurationSec << " " << (s.isJunction ? "J " + rg.junctions[rg.junctionEdges[s.edgeIndex].junctionIdx].joinGroupId : "way " + rg.chainEdges[s.edgeIndex].wayId)
+                                  << " d=" << v.distAlongEdge << "/" << s.length << " lat=" << v.lat;
+                        if (v.nextJ) {
+                            const JunctionEdge& je = rg.junctionEdges[v.route[v.nextJ].edgeIndex];
+                            std::cerr << " next=" << rg.junctions[je.junctionIdx].joinGroupId << " out=" << (je.outEdge >= 0 ? rg.chainEdges[je.outEdge].wayId : "-")
+                                      << " node=" << v.nodeDist << " stop=" << v.stopDist << " adm=" << v.admitted << " rank=" << je.priorityRank
+                                      << " arrived=" << v.arrivalAtStopLineTime;
+                        }
+                        std::cerr << " at=" << v.cx << "," << v.cy << "\n";
+                    }
+            }
         }
         for (auto& [ty, ts] : completedByType)
             std::cerr << "  " << ty << ": " << ts.count << " completed, avg trip " << (ts.count ? ts.sumTripSec / ts.count : 0.0) << "s\n";
