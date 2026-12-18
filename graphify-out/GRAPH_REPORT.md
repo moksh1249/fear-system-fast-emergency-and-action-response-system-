@@ -1,18 +1,18 @@
 # Graph Report - F.E.A.R. System  (2026-12-18)
 
 ## Corpus Check
-- 136 files · ~250,967 words
+- 146 files · ~271,209 words
 - Verdict: corpus is large enough that graph structure adds value.
-- Unclassified: 68 file(s) not represented in the graph (top: .xml 16, (none) 12, .bat 6)
-- WARNING: 68 of 227 files seen (30%) have no supported extractor and are missing from this graph entirely. It may look complete while representing only part of the codebase.
+- Unclassified: 73 file(s) not represented in the graph (top: .xml 16, (none) 13, .bat 7)
+- WARNING: 73 of 242 files seen (30%) have no supported extractor and are missing from this graph entirely. It may look complete while representing only part of the codebase.
 
 ## Summary
-- 3564 nodes · 7072 edges · 146 communities (108 shown, 38 thin omitted)
-- Extraction: 98% EXTRACTED · 2% INFERRED · 0% AMBIGUOUS · INFERRED: 131 edges (avg confidence: 0.85)
+- 3748 nodes · 7448 edges · 166 communities (126 shown, 40 thin omitted)
+- Extraction: 98% EXTRACTED · 2% INFERRED · 0% AMBIGUOUS · INFERRED: 146 edges (avg confidence: 0.85)
 - Token cost: 109,244 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `d9e594a7`
+- Built from commit: `65084e36`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -25,22 +25,22 @@
 - TrafficModel
 - Area Search UI
 - Mobile Driver View
-- JPath
+- Crossing
 - Dev Server Orchestration
 - Map Data Loading
 - json
 - Vehicle State Fields
 - Implementation Docs & Pages
 - Signal Control Example
-- secrets
+- schema_v2.py
 - gov_api.py
 - sim_engine.cpp
-- netinfo.py
-- Canvas Rendering
-- now_iso
-- Sim Relay WebSocket
-- sarvam.py
 - generate_vehicles.py
+- Canvas Rendering
+- providers.py
+- Sim Relay WebSocket
+- get
+- SignalController
 - JSON Parser
 - redlights.hpp
 - responder.dart
@@ -48,7 +48,7 @@
 - map.dart
 - Way Drawing & Hit-Test
 - project_map.dart
-- add_buildings.py
+- DayRecorder
 - TripSpec
 - computeJunctionData
 - CH Binary Reader
@@ -63,23 +63,23 @@
 - StatelessWidget
 - Lane Decorations
 - Route Test Tool
-- .eagerness
+- ch_query.cpp
 - buildPath
 - voice.dart
 - map_tab.dart
 - Sim Bridge
 - profile_api.py
 - command_state.dart
-- server.dart
+- login_screen.dart
 - login.dart
-- math
+- LiveHub
 - Rotate Handles
 - Tunnel
 - osm_to_json.py
 - junctionPrimary
 - Graphify Instructions
-- LanDiscoveryResponder
-- DateTime?
+- netinfo.py
+- JsonValue
 - incident_panel.dart
 - sos.dart
 - registry_page.dart
@@ -101,7 +101,7 @@
 - format.dart
 - json
 - home.dart
-- triage.py
+- math
 - manifest.json
 - responder.py
 - ChGraph
@@ -134,20 +134,38 @@
 - _SearchSheet
 - EndpointRegistry
 - downloads.py
+- WorkerPool
 - vehicles.hpp
+- ContractionHierarchy
 - phones_api.py
+- EmergencyReport
 - _ProjectMapPainter
 - phone_qr.dart
+- analyze.py
+- places.py
+- testsuite-ui.js
+- shorten_and_group_junctions
+- heatmap.py
+- load_gov_user
+- distance_m
+- PreemptStatus
+- navigation.py
+- TripRecord
+- Traffic test suite
+- Type
+- TypeProfile
+- Check
+- EmergencyStats
 
 ## God Nodes (most connected - your core abstractions)
-1. `Vehicle` - 95 edges
+1. `Vehicle` - 100 edges
 2. `TrafficModel` - 62 edges
 3. `get()` - 61 edges
-4. `now_iso()` - 45 edges
-5. `RoadGraph` - 44 edges
+4. `RoadGraph` - 47 edges
+5. `now_iso()` - 45 edges
 6. `audit()` - 44 edges
-7. `handleCommand()` - 33 edges
-8. `main()` - 29 edges
+7. `main()` - 34 edges
+8. `handleCommand()` - 33 edges
 9. `renderInspector()` - 29 edges
 10. `ChainEdge` - 28 edges
 
@@ -156,11 +174,11 @@
   CLAUDE.md → .claude/CLAUDE.md
 - `nearestEdgeSnap()` --calls--> `dist2d()`  [INFERRED]
   traffic light revamped/backend/sim/vehicles.hpp → traffic light revamped/backend/sim/road_graph.hpp
-- `handleCommand()` --calls--> `latLonToXY()`  [INFERRED]
-  traffic light revamped/backend/sim/sim_engine.cpp → traffic light revamped/backend/sim/road_graph.hpp
 - `buildRoadGraph()` --calls--> `parseSignal()`  [INFERRED]
   traffic light revamped/backend/sim/road_graph.hpp → traffic light revamped/backend/sim/redlights.hpp
 - `main()` --calls--> `buildRoadGraph()`  [INFERRED]
+  traffic light revamped/backend/sim/sim_engine.cpp → traffic light revamped/backend/sim/road_graph.hpp
+- `handleCommand()` --calls--> `buildPath()`  [INFERRED]
   traffic light revamped/backend/sim/sim_engine.cpp → traffic light revamped/backend/sim/road_graph.hpp
 
 ## Import Cycles
@@ -173,7 +191,7 @@
 - **Emergency vehicle signal preemption flow** — traffic_light_revamped_implementation_status_emergency_flag, traffic_light_revamped_implementation_status_emergency_preemption, traffic_light_revamped_implementation_status_redlightcontroller_reportemergency, traffic_light_revamped_implementation_status_density_mode, traffic_light_revamped_implementation_status_emergency_only_mode, traffic_light_revamped_implementation_status_junction_conflict_compatibility [EXTRACTED 1.00]
 - **Incident create/dispatch/recall lifecycle** — traffic_light_revamped_implementation_status_incident_preset_ui, traffic_light_revamped_implementation_status_dispatch_incident_command, traffic_light_revamped_implementation_status_cancel_emergency_command, traffic_light_revamped_implementation_status_emergency_depots, traffic_light_revamped_front_end_simulation_incidents_section [INFERRED 0.85]
 
-## Communities (146 total, 38 thin omitted)
+## Communities (166 total, 40 thin omitted)
 
 ### Community 0 - "Map Editor Core"
 Cohesion: 0.06
@@ -196,8 +214,8 @@ Cohesion: 0.08
 Nodes (47): EMERGENCY_VEHICLE_TYPES, fmtSec(), INCIDENT_CATALOG, initLiveSimUI(), LIVE_SIM_ACTS, LIVE_SIM_DEPOT_ICON, LIVE_SIM_INFO_FIELDS, LIVE_SIM_STYLE (+39 more)
 
 ### Community 5 - "TrafficModel"
-Cohesion: 0.07
-Nodes (20): TrafficModel, Check, abreast, multiLane, overlaps, inJct_, laneChanges, LOOK_AHEAD_M (+12 more)
+Cohesion: 0.09
+Nodes (18): isNarrow(), TrafficModel, inJct_, laneChanges, LOOK_AHEAD_M, NEAR_M, nearJct_, onChain_ (+10 more)
 
 ### Community 6 - "Area Search UI"
 Cohesion: 0.09
@@ -207,77 +225,77 @@ Nodes (45): areaLayerVisible(), areaVisible(), boundedLevenshtein(), childAreasO
 Cohesion: 0.09
 Nodes (47): FearMobile, initMobile(), Mobile, MOBILE_EMERGENCY_ICON, MOBILE_EMERGENCY_LABEL, MOBILE_NEAREST_KINDS, mobileBearing(), mobileBuildUI() (+39 more)
 
-### Community 8 - "JPath"
-Cohesion: 0.09
-Nodes (22): JPath, len, N, s, x, y, Overlap, a0 (+14 more)
+### Community 8 - "Crossing"
+Cohesion: 0.20
+Nodes (10): Crossing, edge, enteredAt, idx, junction, latIn, latOut, path (+2 more)
 
 ### Community 9 - "Dev Server Orchestration"
-Cohesion: 0.09
-Nodes (18): _ch_log(), ensure_ch_binary(), ensure_ch_query_binary(), ensure_sim_engine_binary(), fear_backend_already_running(), _fear_log(), Handler, lan_ipv4() (+10 more)
+Cohesion: 0.07
+Nodes (29): log(), _ch_log(), ensure_ch_binary(), ensure_ch_query_binary(), ensure_sim_engine_binary(), fear_backend_already_running(), _fear_log(), Handler (+21 more)
 
 ### Community 10 - "Map Data Loading"
 Cohesion: 0.07
 Nodes (21): AMENITY_TYPES, backfillRoadDefaults(), BUILDING_STYLE_DEFAULT, BUILDING_TYPES, canvas, ctx, DEFAULT_AMENITY_ICONS, findBuildingAt() (+13 more)
 
 ### Community 11 - "json"
-Cohesion: 0.06
-Nodes (29): can_view_traffic(), visible_categories(), bearer(), create_session(), current_citizen(), current_gov_user(), load_gov_user(), subject_for_token() (+21 more)
+Cohesion: 0.08
+Nodes (17): can_view_traffic(), visible_categories(), driver_state(), visible_units(), traffic_view(), import_status(), map_info(), _require_super() (+9 more)
 
 ### Community 12 - "Vehicle State Fields"
 Cohesion: 0.03
-Nodes (66): Vehicle, accel, act, active, admitted, aMax, arrivalAtStopLineTime, autoDotOn (+58 more)
+Nodes (68): Vehicle, accel, act, active, admitted, aMax, arrivalAtStopLineTime, autoDotOn (+60 more)
 
 ### Community 13 - "Implementation Docs & Pages"
 Cohesion: 0.08
 Nodes (33): Editor Add tools menu (roads, signals, buildings, amenities), Editor Area Classification + Load By Area sections, Traffic Map Editor Page, Recalculate CH button, Traffic Map Landing Page, Emergency Control section (#incidentsSection), Live Vehicle Simulation controls (#liveSimSection), Phone map mode bootstrap (FEAR_MOBILE token) (+25 more)
 
 ### Community 14 - "Signal Control Example"
-Cohesion: 0.23
+Cohesion: 0.30
 Nodes (11): bodySaysOk(), describeStep(), extractField(), httpPost(), jsonEscape(), Lamp, movement, wayId (+3 more)
 
-### Community 15 - "secrets"
-Cohesion: 0.54
-Nodes (4): main(), new_id(), now(), user()
+### Community 15 - "schema_v2.py"
+Cohesion: 0.10
+Nodes (16): ensure_super_admin(), get_conn(), init_db(), on_shutdown(), on_startup(), connect(), get_db(), init_schema_v2() (+8 more)
 
 ### Community 16 - "gov_api.py"
-Cohesion: 0.06
-Nodes (89): audit(), can_control_signals(), can_dispatch(), can_handle_incident(), can_manage_alerts(), can_verify_citizen_vehicles(), dispatch_categories(), visible_incident_kinds() (+81 more)
+Cohesion: 0.08
+Nodes (69): audit(), can_manage_alerts(), now_iso(), require_roles(), _active_assignment(), ActiveReq, AlertReq, assign() (+61 more)
 
 ### Community 17 - "sim_engine.cpp"
-Cohesion: 0.06
-Nodes (47): chReadFile(), SignalMode, Default, Density, EmergencyOnly, signalModeFromString(), signalModeToString(), parseRedlightGroups() (+39 more)
+Cohesion: 0.07
+Nodes (33): latLonToXY(), appendJsonString(), base64Encode(), buildRouteJson(), buildVehicleInfoJson(), Clock, dispatchVehicleToIncident(), elapsedMs() (+25 more)
 
-### Community 18 - "netinfo.py"
-Cohesion: 0.21
-Nodes (9): v2_servers(), lan_addresses(), named_tunnel(), public_wanted(), _save_state(), server_urls(), set_named_tunnel(), set_public_wanted() (+1 more)
+### Community 18 - "generate_vehicles.py"
+Cohesion: 0.08
+Nodes (27): build_directed_edges(), City, day_fraction(), estimate_duration(), expected_on_road(), find_city(), find_depots(), find_emergency_depot_groups() (+19 more)
 
 ### Community 19 - "Canvas Rendering"
 Cohesion: 0.17
 Nodes (20): cssH(), cssW(), drawAmenities(), drawCirclePreview(), drawGrid(), drawJunctionShapes(), fitView(), getIconImage() (+12 more)
 
-### Community 20 - "now_iso"
-Cohesion: 0.15
-Nodes (17): now_iso(), ensure_super_admin(), _create_alert(), citizen_view(), close(), create(), dispatch(), event() (+9 more)
+### Community 20 - "providers.py"
+Cohesion: 0.39
+Nodes (3): DevOutboxOtpSender, otp_sender(), OtpSender
 
 ### Community 22 - "Sim Relay WebSocket"
 Cohesion: 0.13
 Nodes (3): _Client, _finite(), SimRelay
 
-### Community 23 - "sarvam.py"
-Cohesion: 0.13
-Nodes (14): ApiException, _plan(), voice(), available(), chat_json(), _http(), _post(), SarvamError (+6 more)
+### Community 23 - "get"
+Cohesion: 0.07
+Nodes (34): can_control_signals(), can_dispatch(), can_verify_citizen_vehicles(), dispatch_categories(), visible_incident_kinds(), analytics(), citizen_vehicle_queue(), dispatch_unit() (+26 more)
 
-### Community 24 - "generate_vehicles.py"
-Cohesion: 0.08
-Nodes (21): apportion_counts(), build_directed_edges(), dist(), find_depots(), find_emergency_depot_groups(), generate(), isRoutableHighway(), kosaraju_scc() (+13 more)
+### Community 24 - "SignalController"
+Cohesion: 0.18
+Nodes (4): _main(), _parse_lamp_arg(), SignalControlError, SignalController
 
 ### Community 25 - "JSON Parser"
-Cohesion: 0.13
-Nodes (16): JsonParser, i, n, JsonValue, arrVal, boolVal, numVal, objVal (+8 more)
+Cohesion: 0.29
+Nodes (3): JsonParser, i, n
 
 ### Community 26 - "redlights.hpp"
-Cohesion: 0.04
-Nodes (64): autoVehicleWeight(), AutoWeightBoard, total_, computeLampColor(), EmergencyReport, arrDirX, arrDirY, clearUntilSimClock (+56 more)
+Cohesion: 0.08
+Nodes (42): autoVehicleWeight(), AutoWeightBoard, total_, computeLampColor(), getGroupTurnInfo(), getPairedColor(), getPlainColor(), GroupTurnInfo (+34 more)
 
 ### Community 27 - "responder.dart"
 Cohesion: 0.04
@@ -299,13 +317,13 @@ Nodes (19): clearJunctionCache(), distPointToSegment(), drawBuildings(), drawRub
 Cohesion: 0.02
 Nodes (89): amenities, _amenityIcons, _apply, areas, _available, baseJunctions, baseRoads, _baseUrl (+81 more)
 
-### Community 32 - "add_buildings.py"
-Cohesion: 0.23
-Nodes (5): build_major_road_grid(), classify_building_type(), nearest_major_road(), polygon_area_centroid(), retag_yes_buildings()
+### Community 32 - "DayRecorder"
+Cohesion: 0.09
+Nodes (14): DayRecorder, BIN_SEC, bins_, CRAWL_MPS, dir_, edgeWay_, jctFlow_, jctHeat_ (+6 more)
 
 ### Community 33 - "TripSpec"
-Cohesion: 0.12
-Nodes (17): TripSpec, accelMps2, aggressiveness, calmness, driverAge, endNodeId, height, homeAmenityId (+9 more)
+Cohesion: 0.10
+Nodes (21): TripSpec, accelMps2, aggressiveness, calmness, departSec, driverAge, emergency, endNodeId (+13 more)
 
 ### Community 34 - "computeJunctionData"
 Cohesion: 0.16
@@ -324,16 +342,16 @@ Cohesion: 0.05
 Nodes (37): active, after, alongM, arrived, build, color, _cum, dispose (+29 more)
 
 ### Community 38 - "public_api.py"
-Cohesion: 0.08
-Nodes (44): within_bounds(), active_alerts(), meta(), search_places(), get(), health(), map_roads(), my_vehicle() (+36 more)
+Cohesion: 0.10
+Nodes (31): create_session(), active_alerts(), list_alerts(), ensure_engine(), redeem(), add_vehicle(), _ago(), alerts() (+23 more)
 
 ### Community 39 - "fear-command.js"
 Cohesion: 0.15
 Nodes (42): act(), afterSignIn(), aiBarHtml(), aiLineHtml(), api(), applyModeVisibility(), bindDetail(), bindMode() (+34 more)
 
 ### Community 40 - "mapexport.py"
-Cohesion: 0.10
-Nodes (23): map_info(), _build(), _ensure(), _flat(), _gz(), gzipped(), gzipped_tile(), _hull() (+15 more)
+Cohesion: 0.12
+Nodes (20): _build(), _ensure(), _flat(), _gz(), gzipped(), gzipped_tile(), _hull(), _r() (+12 more)
 
 ### Community 41 - "driver_home.dart"
 Cohesion: 0.04
@@ -344,8 +362,8 @@ Cohesion: 0.33
 Nodes (10): boolSetting(), Config, CONFIG_DEFAULTS, freshDefaults(), loadConfig(), numberSetting(), rangeSetting(), renderSettingsPanel() (+2 more)
 
 ### Community 43 - "main.py"
-Cohesion: 0.07
-Nodes (38): ActiveReq, create_session(), driver_login(), employee_login(), employer_login(), employer_register(), EmployerRegisterReq, ensure_sim_engine() (+30 more)
+Cohesion: 0.08
+Nodes (40): _new_login(), ActiveReq, create_session(), driver_login(), employee_login(), employer_login(), employer_register(), EmployerRegisterReq (+32 more)
 
 ### Community 44 - "StatelessWidget"
 Cohesion: 0.07
@@ -359,9 +377,13 @@ Nodes (11): centreLineCrossable(), drawArrowHead(), drawArrowsAlongPath(), drawL
 Cohesion: 0.36
 Nodes (9): ROUTE_FALLBACK_SPEED_KMH, routeBaseNodeId(), routeDividedWayBetween(), routeIsWayEndpointNode(), RouteTest, routeWayContainingInteriorNode(), routeWayEffectiveSpeedMps(), routeWayLegalDirections() (+1 more)
 
+### Community 47 - "ch_query.cpp"
+Cohesion: 0.14
+Nodes (19): buildSeeds(), Clock, EndpointSpec, directions, distToA, distToB, isVirtual, nodeAId (+11 more)
+
 ### Community 48 - "buildPath"
-Cohesion: 0.17
-Nodes (7): buildPath(), chainPose(), Pose, hx, hy, x, y
+Cohesion: 0.09
+Nodes (19): buildPath(), chainPose(), JPath, len, N, s, x, y (+11 more)
 
 ### Community 49 - "voice.dart"
 Cohesion: 0.06
@@ -372,48 +394,44 @@ Cohesion: 0.03
 Nodes (64): _arriveTimer, build, _center, _centeredOnce, _choose, _closePlanner, context, createState (+56 more)
 
 ### Community 52 - "profile_api.py"
-Cohesion: 0.13
-Nodes (31): anonymize_citizen(), _can_review(), _check_password(), citizen_password_login(), citizen_phone_change_request(), citizen_phone_change_verify(), citizen_request(), citizen_requests() (+23 more)
+Cohesion: 0.14
+Nodes (28): anonymize_citizen(), _can_review(), _check_password(), citizen_password_login(), citizen_phone_change_request(), citizen_phone_change_verify(), citizen_request(), citizen_requests() (+20 more)
 
 ### Community 53 - "command_state.dart"
 Cohesion: 0.06
 Nodes (31): ai, alerts, api, can, corridors, dispatchCategories, dispose, engine (+23 more)
 
-### Community 54 - "server.dart"
-Cohesion: 0.17
-Nodes (7): defaultPort, locate, normalize, probe, publicServer, ServerLocator, webOrigin
+### Community 54 - "login_screen.dart"
+Cohesion: 0.08
+Nodes (17): defaultPort, locate, normalize, probe, publicServer, ServerLocator, webOrigin, build (+9 more)
 
 ### Community 55 - "login.dart"
-Cohesion: 0.06
-Nodes (29): Session, build, _busy, createState, dispose, _error, _obscure, _pass (+21 more)
+Cohesion: 0.10
+Nodes (18): build, _busy, callEmergency, _code, createState, _devMode, dispose, _error (+10 more)
 
-### Community 56 - "math"
-Cohesion: 0.05
-Nodes (33): bearing_deg(), centroid(), distance_m(), nearest_on_polyline(), _origin(), polyline_length_m(), to_latlon(), to_xy() (+25 more)
+### Community 56 - "LiveHub"
+Cohesion: 0.13
+Nodes (3): EngineView, LiveHub, Unit
 
 ### Community 57 - "Rotate Handles"
 Cohesion: 0.29
 Nodes (7): clusterRotateHandleWorld(), drawClusterRotateHandle(), drawRotateHandle(), drawRotateHandleAt(), wayEvaluationPoints(), wayPoints(), wayRotateHandleWorld()
 
-### Community 58 - "Tunnel"
-Cohesion: 0.25
-Nodes (3): ensure_public(), Tunnel, pump()
-
 ### Community 59 - "osm_to_json.py"
-Cohesion: 0.09
-Nodes (18): _approaches(), import_osm(), _num_suffix(), apply_lane_policy(), extract_buildings_and_amenities(), main(), parse_osm(), path_length() (+10 more)
+Cohesion: 0.08
+Nodes (20): build_major_road_grid(), classify_building_type(), main(), nearest_major_road(), polygon_area_centroid(), retag_yes_buildings(), _approaches(), import_osm() (+12 more)
 
 ### Community 60 - "junctionPrimary"
 Cohesion: 0.23
 Nodes (12): applySelectionFilters(), clearSelection(), clusterCentroid(), el(), findClusterMarkerAt(), findJunctionMarkerAt(), isItemSelectable(), junctionPrimary() (+4 more)
 
-### Community 62 - "LanDiscoveryResponder"
-Cohesion: 0.16
-Nodes (3): detect_lan_ipv4(), build_reply(), LanDiscoveryResponder
+### Community 62 - "netinfo.py"
+Cohesion: 0.07
+Nodes (14): detect_lan_ipv4(), _instance_id(), _load_supabase_config(), _score_candidate(), build_reply(), LanDiscoveryResponder, ensure_public(), lan_addresses() (+6 more)
 
-### Community 63 - "DateTime?"
-Cohesion: 0.21
-Nodes (3): _instance_id(), _load_supabase_config(), _score_candidate()
+### Community 63 - "JsonValue"
+Cohesion: 0.14
+Nodes (11): buildGraph(), dist2d(), JsonValue, arrVal, boolVal, numVal, objVal, strVal (+3 more)
 
 ### Community 64 - "incident_panel.dart"
 Cohesion: 0.05
@@ -421,7 +439,7 @@ Nodes (41): _ack, _addNote, askReason, _askReason, _askText, build, _callerConta
 
 ### Community 65 - "sos.dart"
 Cohesion: 0.06
-Nodes (31): _addDetails, build, createState, dispose, existing, f, _fetch, _fetched (+23 more)
+Nodes (35): _addDetails, build, _Countdown, _CountdownState, createState, dispose, existing, f (+27 more)
 
 ### Community 66 - "registry_page.dart"
 Cohesion: 0.07
@@ -448,8 +466,8 @@ Cohesion: 0.20
 Nodes (10): Act, ChangingLane, Crossing, Cruising, Following, GivingWay, MakingWay, NoRoomAhead (+2 more)
 
 ### Community 72 - "ai_dispatch.py"
-Cohesion: 0.11
-Nodes (21): acknowledge(), ai_configure(), ai_status(), AiSettingsReq, _availability(), _can_configure(), _choose(), _consider() (+13 more)
+Cohesion: 0.09
+Nodes (31): can_handle_incident(), acknowledge(), ai_configure(), ai_status(), AiSettingsReq, _availability(), _can_configure(), _choose() (+23 more)
 
 ### Community 73 - "realtime.dart"
 Cohesion: 0.07
@@ -481,7 +499,7 @@ Nodes (22): dependencies, audioplayers, cupertino_icons, fear_core, flutter, rec
 
 ### Community 80 - "State"
 Cohesion: 0.07
-Nodes (38): Pulse, _PulseState, SmoothHeading, _SmoothHeadingState, ServerScreen, _ServerScreenState, AuditPage, _AuditPageState (+30 more)
+Nodes (36): Pulse, _PulseState, SmoothHeading, _SmoothHeadingState, QrScanScreen, _QrScanScreenState, ServerScreen, _ServerScreenState (+28 more)
 
 ### Community 81 - "theme.dart"
 Cohesion: 0.12
@@ -492,28 +510,28 @@ Cohesion: 0.14
 Nodes (13): d, fmtAgo, fmtClock, fmtDistance, fmtDuration, m, parseTime, s (+5 more)
 
 ### Community 84 - "json"
-Cohesion: 0.16
-Nodes (8): main(), main(), run(), _approach_bearings(), _cycle(), _f(), main(), normalize_signals()
+Cohesion: 0.10
+Nodes (19): summary(), view(), main(), run(), main(), write(), ask(), build_route_index() (+11 more)
 
 ### Community 86 - "home.dart"
 Cohesion: 0.10
-Nodes (15): LocationService, SmoothFix, NavSession, ProjectMap, RealtimeFeed, CommandState, _askTrafficConsent, build (+7 more)
+Nodes (16): LocationService, SmoothFix, NavSession, ProjectMap, RealtimeFeed, Session, CommandState, _askTrafficConsent (+8 more)
 
-### Community 88 - "triage.py"
-Cohesion: 0.15
-Nodes (14): _triage_of(), create_incident(), summary(), _triage_new(), analyze(), clamp_needs(), _kind_from(), merge() (+6 more)
+### Community 88 - "math"
+Cohesion: 0.13
+Nodes (16): bearing_deg(), _origin(), polyline_length_m(), to_latlon(), to_xy(), within_bounds(), suggestions(), _parse_engine_state() (+8 more)
 
 ### Community 89 - "manifest.json"
 Cohesion: 0.18
 Nodes (10): background_color, description, display, icons, name, orientation, prefer_related_applications, short_name (+2 more)
 
 ### Community 90 - "responder.py"
-Cohesion: 0.11
-Nodes (25): _advance(), answer(), _caller_text(), _conversation_text(), _description(), _direct(), _extract(), _facts() (+17 more)
+Cohesion: 0.05
+Nodes (51): ApiException, _plan(), _covered(), sos_details(), _triage_new(), voice(), _advance(), answer() (+43 more)
 
 ### Community 92 - "ChGraph"
-Cohesion: 0.06
-Nodes (47): chFindEdge(), ChGraph, down, id, indexOf, n, rank, up (+39 more)
+Cohesion: 0.08
+Nodes (30): chFindEdge(), ChGraph, down, id, indexOf, n, rank, up (+22 more)
 
 ### Community 93 - "ChainEdge"
 Cohesion: 0.09
@@ -544,7 +562,7 @@ Cohesion: 0.12
 Nodes (14): AlertsPage, body, build, context, createAlertDialog, guarded, kind, minutes (+6 more)
 
 ### Community 112 - "Idm"
-Cohesion: 0.25
+Cohesion: 0.40
 Nodes (5): Idm, a, b, s0, T
 
 ### Community 113 - "Seen"
@@ -572,8 +590,8 @@ Cohesion: 0.12
 Nodes (17): JunctionEdge, arrDirX, arrDirY, depDirX, depDirY, from, fromWayId, inEdge (+9 more)
 
 ### Community 121 - "ch_preprocess.cpp"
-Cohesion: 0.05
-Nodes (48): path, BaseEdge, from, to, weight, bidirectionalDijkstra(), buildGraph(), Clock (+40 more)
+Cohesion: 0.08
+Nodes (32): BaseEdge, from, to, weight, bidirectionalDijkstra(), Clock, CsrGraph, down (+24 more)
 
 ### Community 122 - "driver_profile.dart"
 Cohesion: 0.12
@@ -588,44 +606,116 @@ Cohesion: 0.28
 Nodes (20): Build-Apps(), Copy-Apks(), Find-Adb(), Find-BasePython(), Get-DownloadPage(), Get-Json(), Get-PublicAddress(), Get-RunningAddresses() (+12 more)
 
 ### Community 126 - "String?"
-Cohesion: 0.15
-Nodes (11): build, _busy, _controller, createState, dispose, _error, _onDetect, open (+3 more)
+Cohesion: 0.17
+Nodes (9): build, _busy, _controller, createState, dispose, _error, _onDetect, open (+1 more)
 
 ### Community 129 - "downloads.py"
 Cohesion: 0.24
 Nodes (4): get_apk(), get_apps(), _path(), _qr_target()
 
+### Community 130 - "WorkerPool"
+Cohesion: 0.13
+Nodes (11): WorkerPool, busy_, cv_, doneCv_, fn_, generation_, m_, n_ (+3 more)
+
 ### Community 131 - "vehicles.hpp"
-Cohesion: 0.07
-Nodes (37): DriverProfile, aggressiveness, calmness, laneBias, reactionSec, speedFactor, visionHalfAngle, visionRangeM (+29 more)
+Cohesion: 0.08
+Nodes (31): DriverProfile, aggressiveness, calmness, laneBias, reactionSec, speedFactor, visionHalfAngle, visionRangeM (+23 more)
+
+### Community 132 - "ContractionHierarchy"
+Cohesion: 0.11
+Nodes (13): ContractionHierarchy, active, CN_WEIGHT, contractedNeighbors, ED_WEIGHT, EvalResult, edgesRemoved, shortcutsAdded (+5 more)
 
 ### Community 135 - "phones_api.py"
+Cohesion: 0.11
+Nodes (22): can_enroll_phones(), can_manage_network(), org_subtree(), v2_servers(), server_urls(), _allowed_orgs(), create_phone_login(), _hash() (+14 more)
+
+### Community 136 - "EmergencyReport"
 Cohesion: 0.10
-Nodes (25): can_enroll_phones(), can_manage_network(), org_subtree(), remove_user(), remove_vehicle(), _allowed_orgs(), create_phone_login(), _hash() (+17 more)
+Nodes (18): EmergencyReport, arrDirX, arrDirY, clearUntilSimClock, fromWayId, gpsX, gpsY, holdUntilSimClock (+10 more)
 
 ### Community 144 - "phone_qr.dart"
 Cohesion: 0.12
 Nodes (14): app, body, confirmRemove, context, e, payload, r, showDialog (+6 more)
 
+### Community 145 - "analyze.py"
+Cohesion: 0.26
+Nodes (13): analyze(), bottlenecks(), clock(), get(), load_heat(), main(), mean(), pct() (+5 more)
+
+### Community 146 - "places.py"
+Cohesion: 0.23
+Nodes (11): centroid(), at(), describe(), _load(), nearest(), _nearest_pt(), _public(), search() (+3 more)
+
+### Community 147 - "testsuite-ui.js"
+Cohesion: 0.38
+Nodes (14): api(), buildPanel(), closePanel(), estimate(), fillCities(), fillRunSelects(), openPanel(), pollActive() (+6 more)
+
+### Community 148 - "shorten_and_group_junctions"
+Cohesion: 0.19
+Nodes (7): shorten_and_group_junctions(), find(), get_bbox(), group_id_for(), node_bbox(), union(), way_layer()
+
+### Community 149 - "heatmap.py"
+Cohesion: 0.22
+Nodes (3): MapNames, main(), write()
+
+### Community 151 - "load_gov_user"
+Cohesion: 0.25
+Nodes (7): bearer(), current_citizen(), current_gov_user(), load_gov_user(), subject_for_token(), remove_user(), remove_user()
+
+### Community 152 - "distance_m"
+Cohesion: 0.25
+Nodes (5): distance_m(), nearest_on_polyline(), trim_polyline_ahead(), nearby(), nearby_emergencies()
+
+### Community 156 - "PreemptStatus"
+Cohesion: 0.18
+Nodes (11): PreemptPhase, Active, Clearing, None, PreemptStatus, arrDirX, arrDirY, fromWayId (+3 more)
+
+### Community 157 - "navigation.py"
+Cohesion: 0.29
+Nodes (5): _bearing(), _edges(), _point_back(), steps_for(), _strip()
+
+### Community 158 - "TripRecord"
+Cohesion: 0.22
+Nodes (9): TripRecord, crawlSec, distM, freeFlowSec, lastJunctionStep, moving, redWaitSec, stoppedSec (+1 more)
+
+### Community 159 - "Traffic test suite"
+Cohesion: 0.22
+Nodes (8): From a terminal, From the control room, How it is measured, How long it takes, How the day is made, Running it, Traffic test suite, What comes out
+
+### Community 160 - "Type"
+Cohesion: 0.29
+Nodes (7): Type, Array, Bool, Null, Number, Object, String
+
+### Community 161 - "TypeProfile"
+Cohesion: 0.33
+Nodes (6): profileFor(), TypeProfile, aMax, bComfort, headwayT, minGap
+
+### Community 163 - "Check"
+Cohesion: 0.40
+Nodes (4): Check, abreast, multiLane, overlaps
+
+### Community 164 - "EmergencyStats"
+Cohesion: 0.50
+Nodes (4): EmergencyStats, count, sumResponseSec, sumTransportSec
+
 ## Knowledge Gaps
-- **1240 isolated node(s):** `from`, `to`, `wayId`, `lengthM`, `freeFlowSpeedMps` (+1235 more)
-  These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 1806 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
-- **38 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
+- **1277 isolated node(s):** `BIN_SEC`, `CRAWL_MPS`, `dir_`, `bins_`, `nextMinute_` (+1272 more)
+  These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 1881 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
+- **40 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
 
 ## Suggested Questions
 _Questions this graph is uniquely positioned to answer:_
 
-- **Why does `Vehicle` connect `Vehicle State Fields` to `vehicles.hpp`, `TrafficModel`, `Act`, `JPath`, `.eagerness`, `buildPath`, `sim_engine.cpp`, `Idm`?**
-  _High betweenness centrality (0.054) - this node is a cross-community bridge._
-- **What connects `from`, `to`, `wayId` to the rest of the system?**
-  _1240 weakly-connected nodes found - possible documentation gaps or missing edges._
+- **Why does `Vehicle` connect `Vehicle State Fields` to `DayRecorder`, `vector`, `Check`, `vehicles.hpp`, `TrafficModel`, `Act`, `Crossing`, `buildPath`, `sim_engine.cpp`, `redlights.hpp`, `TripRecord`?**
+  _High betweenness centrality (0.048) - this node is a cross-community bridge._
+- **What connects `BIN_SEC`, `CRAWL_MPS`, `dir_` to the rest of the system?**
+  _1277 weakly-connected nodes found - possible documentation gaps or missing edges._
 - **Should `Map Editor Core` be split into smaller, more focused modules?**
   _Cohesion score 0.05873340143003064 - nodes in this community are weakly interconnected._
-- **Why does `handleCommand()` connect `sim_engine.cpp` to `TripSpec`, `vehicles.hpp`, `Vehicle State Fields`, `RoadGraph`, `buildPath`, `ch_preprocess.cpp`, `ChGraph`?**
-  _High betweenness centrality (0.040) - this node is a cross-community bridge._
+- **Why does `WsClient` connect `sim_engine.cpp` to `netinfo.py`?**
+  _High betweenness centrality (0.029) - this node is a cross-community bridge._
 - **Should `Area Data Layer` be split into smaller, more focused modules?**
   _Cohesion score 0.058126619770455384 - nodes in this community are weakly interconnected._
-- **Why does `WsClient` connect `sim_engine.cpp` to `netinfo.py`?**
-  _High betweenness centrality (0.036) - this node is a cross-community bridge._
+- **Why does `handleCommand()` connect `sim_engine.cpp` to `TypeProfile`, `TripSpec`, `vehicles.hpp`, `Vehicle State Fields`, `RoadGraph`, `buildPath`, `redlights.hpp`, `ChGraph`, `JsonValue`?**
+  _High betweenness centrality (0.028) - this node is a cross-community bridge._
 - **Should `package:flutter/material.dart` be split into smaller, more focused modules?**
-  _Cohesion score 0.08307692307692308 - nodes in this community are weakly interconnected._
+  _Cohesion score 0.08262108262108261 - nodes in this community are weakly interconnected._
