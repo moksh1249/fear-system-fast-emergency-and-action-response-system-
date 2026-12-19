@@ -1,0 +1,5 @@
+[sim] road graph: 15217 nodes, 19640 chain edges, 20476 junction edges, 2829 junctions (42 signalized), 59 ways skipped (non-routable/invalid)
+[sim] CH graph: 24917 nodes
+[sim] loaded 10000 trip specs (setup 318.893 ms)
+[sim] websocket server listening on ws://127.0.0.1:8786
+[sim t=0.0s] active=1 spawned=1/10000 waiting=0 completed=0 avgSpeed=0.5km/h avgTrip=0.0s avgAmbTrip=0.0s emergencies=0 avgResponse=0.0s avgTransport=0.0s failedRoutes=0 laneChanges=0 overtakes=0 viaOncoming=0 redEntries=0 untangled=0 wsClients=0

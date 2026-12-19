@@ -20,7 +20,7 @@ By hand, from `traffic light revamped`:
 
 That serves the GUI (port 8765), starts `fear_backend` (port 8080) and starts/compiles the traffic engine on demand (`g++` from MSYS2 UCRT64 on `PATH`).
 
-Fresh demo data (stop the servers first): `../.venv/Scripts/python.exe -m backend.fear_backend.seed_demo --reset` - logins go to `apps/DEMO_CREDENTIALS.md`.
+Fresh demo data (stop the servers first): `../.venv/Scripts/python.exe -m backend.fear_backend.accounts.seed_demo --reset` - logins go to `apps/DEMO_CREDENTIALS.md`.
 
 ## One GUI, two modes
 
@@ -35,7 +35,7 @@ The traffic lights are simulated in both. In realistic mode an authorized emerge
 
 Every signalised junction serves exactly one approach at a time - never two greens together:
 
-- **Fixed-time / Emergency-priority modes** - each phase lists one approach, rotating clockwise, with a 2 s all-red between phases. Junctions made of two signal nodes take turns as a group. `backend/signal_rules.py` enforces this on every save from the editor, on every OSM import, and was run once over the existing map (backup in `maps/`).
+- **Fixed-time / Emergency-priority modes** - each phase lists one approach, rotating clockwise, with a 2 s all-red between phases. Junctions made of two signal nodes take turns as a group. `backend/tools/maps/signal_rules.py` enforces this on every save from the editor, on every OSM import, and was run once over the existing map (backup in `maps/`).
 - **Auto (density) mode** - the busiest approach (queue weight) gets the green, for at least 6 s while it has traffic and at most 30 s while others wait; the next approach starts only after the junction has cleared.
 - **Emergency preemption** - only the emergency vehicle's approach is green; every other approach is red (whatever was green finishes on yellow first).
 
@@ -79,11 +79,11 @@ The phones draw the same map as the GUI, loaded in two levels so a phone only do
 ## Voice reports and triage
 
 - **FEAR app** (one-shot dictation, separate from the responder conversation): *Report a problem -> Speak instead*, the mic next to the SOS note, and *Tell responders more* on an open SOS. Up to 28 s, any Indian language. Sarvam AI (`saaras:v4`) transcribes it, with an English translation, and the person checks and edits the text before sending. No audio is stored.
-- **Triage** (`fear_backend/triage.py`): every SOS, report and Command-created incident gets a severity from 1 Minor to 5 Critical, key terms, people affected, vehicles involved and likely needs. The key-term rules set a floor that nothing can go below. Sarvam AI (`sarvam-105b`) adds a summary and can raise the rating, but by more than one level only when its key terms really appear in the text. Ambulances scale with the number of people hurt. A service the rules didn't ask for is added only where it fits the incident type.
+- **Triage** (`fear_backend/emergency/triage.py`): every SOS, report and Command-created incident gets a severity from 1 Minor to 5 Critical, key terms, people affected, vehicles involved and likely needs. The key-term rules set a floor that nothing can go below. Sarvam AI (`sarvam-105b`) adds a summary and can raise the rating, but by more than one level only when its key terms really appear in the text. Ambulances scale with the number of people hurt. A service the rules didn't ask for is added only where it fits the incident type.
 - Command sees the severity, key terms, the transcript (and the words as spoken), and the triage summary on every incident.
-- The Sarvam key lives in `traffic light revamped/backend/fear_backend/local_secrets.json` (or the `SARVAM_API_KEY` environment variable). Without a key, voice is off and triage uses the key-term rules alone.
+- The Sarvam key lives in `traffic light revamped/backend/fear_backend/data/local_secrets.json` (or the `SARVAM_API_KEY` environment variable). Without a key, voice is off and triage uses the key-term rules alone.
 
-## AI dispatch agent (`fear_backend/ai_dispatch.py`)
+## AI dispatch agent (`fear_backend/emergency/ai_dispatch.py`)
 
 If an emergency (medical, fire, crime, accident) waits **2 minutes with no response from Command and no unit dispatched**, the agent dispatches the nearest suitable units by road time. Sarvam AI decides how many of each service to send, within limits.
 
@@ -164,7 +164,7 @@ Both apps have the permanent address `https://app.fearsystem.me` built in. Chang
 - **Every QR works on the same Wi-Fi and from anywhere on the internet.** Making a QR switches on the public link (a Cloudflare quick tunnel) if it isn't on, and waits until it answers. The QR then carries both addresses: the Wi-Fi one (VPN adapters such as Cloudflare WARP are left out) and the `https://...trycloudflare.com` link.
 - **Scanning:** the phone tries both at once and uses whichever answers, so it works on mobile data with no USB cable. If neither answers, it also tries the server it already reaches.
 - **The permanent public address is `https://app.fearsystem.me`.** It is a named Cloudflare Tunnel called `fear-system` on the `fearsystem.me` domain. It stays the same across restarts, so a phone that joined over the internet keeps working. The backend starts it with the servers, and every QR carries it.
-  - Its settings live in `~/.cloudflared/` (credentials, `fear-system.yml`) and `fear_backend/public_link.json`.
+  - Its settings live in `~/.cloudflared/` (credentials, `fear-system.yml`) and `fear_backend/data/public_link.json`.
   - To set it up again on another machine, or with another name: `python setup_permanent_link.py <host>` in `traffic light revamped/backend`. It opens the browser once, for the Cloudflare sign-in and Authorize.
 - **Other desktops:** use `https://app.fearsystem.me/command/` from anywhere.
 - **Fallback:** if the permanent tunnel can't connect, the server falls back to a temporary `trycloudflare.com` link. That link changes on every restart.
@@ -188,7 +188,7 @@ Removing deactivates the account or vehicle and erases personal data:
 - it disappears from lists and the map;
 - name, phone, address and licence are wiped.
 
-Past incidents keep the vehicle ID. A vehicle out on an incident must be recalled first. The code is in `fear_backend/staff.py`.
+Past incidents keep the vehicle ID. A vehicle out on an incident must be recalled first. The code is in `fear_backend/accounts/staff.py`.
 
 ## Red-light durations
 
@@ -241,7 +241,7 @@ If nobody responds and nothing is dispatched within 2 minutes, the AI dispatch a
 | Physical traffic signal controllers | The traffic engine's simulated signals. |
 | Permanent public hosting / TLS | This laptop behind a named Cloudflare Tunnel (`https://app.fearsystem.me`) - real HTTPS, but up only while the laptop runs FEAR. Plain HTTP on the LAN. |
 
-## Who can see what (enforced in `fear_backend/access.py`)
+## Who can see what (enforced in `fear_backend/accounts/access.py`)
 
 - Command works with **vehicle identities**; a driver's identity stays with the employing organization (break-glass access needs a reason and is audited).
 - A caller's phone number is visible only to the authority handling that incident, only while it is open, and every opening is audited.

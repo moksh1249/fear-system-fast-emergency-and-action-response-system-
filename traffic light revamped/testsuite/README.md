@@ -111,16 +111,16 @@ and so on. Trip lists over 20 MB are stored compressed (`trips.csv.gz`).
 To redraw the pages from a finished run (for example after changing a page):
 
 ```powershell
-..\.venv\Scripts\python.exe testsuite\analyze.py testsuite\results\<run>
-..\.venv\Scripts\python.exe testsuite\heatmap.py testsuite\results\<run>
+..\.venv\Scripts\python.exe testsuite\reports\analyze.py testsuite\results\<run>
+..\.venv\Scripts\python.exe testsuite\reports\heatmap.py testsuite\results\<run>
 ```
 
-For a several-day run, give these a day's folder, then run `testsuite\days.py
+For a several-day run, give these a day's folder, then run `testsuite\reports\days.py
 testsuite\results\<run>` for the comparison.
 
 ## How the day is made
 
-`backend/generate_vehicles.py` plans the trips. It can also be run on its own
+`backend/tools/traffic/generate_vehicles.py` plans the trips. It can also be run on its own
 (`--help` lists the options).
 
 - **How many, when: trips per day** (`--trips`). Exactly that many trips,

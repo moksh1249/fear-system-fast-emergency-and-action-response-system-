@@ -1,0 +1,21 @@
+4 apart        nco                                EV/free  1.58  late 30.0%  late(urgent) 42.9%  car delay 150.87  qmax  59.2  real/predicted 1.07 p90 1.24
+10 apart        nco                                EV/free  1.59  late 26.0%  late(urgent) 38.2%  car delay 153.30  qmax  62.2  real/predicted 1.05 p90 1.21
+8 to one place nco                                EV/free  1.58  late 22.5%  late(urgent) 32.1%  car delay 153.87  qmax  71.6  real/predicted 1.02 p90 1.19
+4 apart        nco:clear=100                      EV/free  1.58  late 25.0%  late(urgent) 35.7%  car delay 149.64  qmax  57.8  real/predicted 1.08 p90 1.29
+10 apart        nco:clear=100                      EV/free  1.64  late 24.0%  late(urgent) 32.4%  car delay 153.41  qmax  72.4  real/predicted 1.03 p90 1.27
+8 to one place nco:clear=100                      EV/free  1.68  late 30.0%  late(urgent) 42.9%  car delay 153.88  qmax  64.6  real/predicted 1.05 p90 1.38
+4 apart        nco:clear=150,look=240,fill=0.05   EV/free  1.56  late 25.0%  late(urgent) 35.7%  car delay 151.40  qmax  64.4  real/predicted 1.03 p90 1.25
+10 apart        nco:clear=150,look=240,fill=0.05   EV/free  1.58  late 20.0%  late(urgent) 29.4%  car delay 156.07  qmax  70.4  real/predicted 1.03 p90 1.21
+8 to one place nco:clear=150,look=240,fill=0.05   EV/free  1.62  late 25.0%  late(urgent) 35.7%  car delay 155.98  qmax  63.8  real/predicted 0.99 p90 1.25
+4 apart        nco:clear=150,fill=0.05,wake=0,commit=0 EV/free  1.57  late 30.0%  late(urgent) 42.9%  car delay 149.37  qmax  59.4  real/predicted 1.05 p90 1.24
+10 apart        nco:clear=150,fill=0.05,wake=0,commit=0 EV/free  1.61  late 20.0%  late(urgent) 29.4%  car delay 156.83  qmax  69.4  real/predicted 1.06 p90 1.30
+8 to one place nco:clear=150,fill=0.05,wake=0,commit=0 EV/free  1.60  late 22.5%  late(urgent) 32.1%  car delay 154.96  qmax  68.6  real/predicted 1.04 p90 1.26
+4 apart        nco:clear=150,fill=0.05,hold=0,wake=0,commit=0 EV/free  1.55  late 20.0%  late(urgent) 28.6%  car delay 149.04  qmax  53.8  real/predicted 1.06 p90 1.15
+10 apart        nco:clear=150,fill=0.05,hold=0,wake=0,commit=0 EV/free  1.60  late 20.0%  late(urgent) 29.4%  car delay 154.31  qmax  65.2  real/predicted 1.04 p90 1.22
+8 to one place nco:clear=150,fill=0.05,hold=0,wake=0,commit=0 EV/free  1.64  late 27.5%  late(urgent) 39.3%  car delay 152.80  qmax  67.8  real/predicted 1.06 p90 1.32
+4 apart        greedy-mp                          EV/free  1.54  late 30.0%  late(urgent) 42.9%  car delay 153.65  qmax  69.0  real/predicted 0.00 p90 0.00
+10 apart        greedy-mp                          EV/free  1.58  late 28.0%  late(urgent) 38.2%  car delay 165.15  qmax  85.2  real/predicted 0.00 p90 0.00
+8 to one place greedy-mp                          EV/free  1.52  late 27.5%  late(urgent) 39.3%  car delay 159.50  qmax  90.6  real/predicted 0.00 p90 0.00
+4 apart        greedy-mp:clear=150                EV/free  1.49  late 25.0%  late(urgent) 35.7%  car delay 152.91  qmax  69.4  real/predicted 0.00 p90 0.00
+10 apart        greedy-mp:clear=150                EV/free  1.54  late 32.0%  late(urgent) 44.1%  car delay 163.37  qmax  83.4  real/predicted 0.00 p90 0.00
+8 to one place greedy-mp:clear=150                EV/free  1.65  late 35.0%  late(urgent) 50.0%  car delay 160.26  qmax  91.4  real/predicted 0.00 p90 0.00

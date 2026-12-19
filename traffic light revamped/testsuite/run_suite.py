@@ -9,7 +9,7 @@ once under each signal-control mode, compared on a dashboard.
 What happens:
   1. A copy of the live map is taken (editing the map during a run does not
      affect it) and its route index is built.
-  2. backend/generate_vehicles.py builds the day: timed departures following
+  2. backend/tools/traffic/generate_vehicles.py builds the day: timed departures following
      the daily traffic curve, commuters going out and coming back, chores,
      goods, buses and emergency incidents.
   3. The engine replays the same day three times, in parallel:
@@ -48,8 +48,8 @@ from datetime import datetime
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PROJECT = os.path.dirname(HERE)
-sys.path.insert(0, os.path.join(PROJECT, "backend"))
-sys.path.insert(0, HERE)
+sys.path.insert(0, os.path.join(PROJECT, "backend", "tools", "traffic"))
+sys.path.insert(0, os.path.join(HERE, "reports"))
 
 import generate_vehicles  # noqa: E402
 import analyze  # noqa: E402
@@ -58,14 +58,14 @@ import days as multiday  # noqa: E402
 import heatmap  # noqa: E402
 
 MAP_PATH = os.path.join(PROJECT, "front-end", "map_data.json")
-SIM_DIR = os.path.join(PROJECT, "backend", "sim")
+SIM_DIR = os.path.join(PROJECT, "backend", "engine", "traffic")
 SIM_SRC = os.path.join(SIM_DIR, "sim_engine.cpp")
 # The test suite builds its own copy of the engine, so it can run (and
-# rebuild after a change) while the live simulation keeps backend/sim's
+# rebuild after a change) while the live simulation keeps backend/engine/traffic's
 # sim_engine.exe open.
 ENGINE_DIR = os.path.join(HERE, ".engine")
 SIM_EXE = os.path.join(ENGINE_DIR, "sim_engine.exe" if os.name == "nt" else "sim_engine")
-CH_DIR = os.path.join(PROJECT, "backend", "ch")
+CH_DIR = os.path.join(PROJECT, "backend", "engine", "routes")
 CH_EXE = os.path.join(CH_DIR, "ch_preprocess.exe" if os.name == "nt" else "ch_preprocess")
 RESULTS_DIR = os.path.join(HERE, "results")
 
@@ -171,7 +171,8 @@ def threads_for(modes):
 
 def ensure_engine():
     """Returns the engine to run, building it first if the sources are newer."""
-    sources = [os.path.join(SIM_DIR, f) for f in os.listdir(SIM_DIR) if f.endswith((".cpp", ".hpp"))]
+    sources = [SIM_SRC] + [os.path.join(folder, f) for folder, _, files in os.walk(os.path.dirname(SIM_DIR))
+                           for f in files if f.endswith(".hpp")]
     if os.path.exists(SIM_EXE) and os.path.getmtime(SIM_EXE) >= max(map(os.path.getmtime, sources)):
         return SIM_EXE
     gxx = shutil.which("g++")

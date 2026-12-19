@@ -8,7 +8,7 @@ Also exposes /api/signal/override, /api/signal/release and
 /api/signal/overrides - a tiny JSON API any external Python or C++ script
 can use to take control of a traffic light intersection while this server
 is running (see the SIGNAL_OVERRIDES comment below for the full contract,
-and backend/signal_control.py / backend/signal_control_example.cpp for
+and backend/tools/traffic/signal_control.py / backend/tools/traffic/signal_control_example.cpp for
 ready-to-run clients).
 
 Run:
@@ -40,7 +40,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 # Project layout (post-reorg): serve.py stays at the project root; everything
 # else lives under one of these three directories.
 FRONTEND_DIR = os.path.join(HERE, "front-end")   # servable app: html/js/css + the LIVE map_data.json
-BACKEND_DIR = os.path.join(HERE, "backend")       # processing/build tooling (osm_to_json.py, add_buildings.py, ch/)
+BACKEND_DIR = os.path.join(HERE, "backend")       # processing/build tooling (tools/, engine/) and the FEAR backend
 MAPS_DIR = os.path.join(HERE, "maps")             # map data assets: source .osm, CH bin/meta output, timestamped backups
 
 MAP_DATA_PATH = os.path.join(FRONTEND_DIR, "map_data.json")
@@ -54,7 +54,7 @@ ICONS_DIR = os.path.join(HERE, "icons")
 ICON_EXT_WHITELIST = {".png", ".jpg", ".jpeg", ".gif", ".webp"}
 ICON_MAX_BYTES = 3 * 1024 * 1024
 
-# Contraction Hierarchy preprocessor (backend/ch/ch_preprocess.cpp). It reads
+# Contraction Hierarchy preprocessor (backend/engine/routes/ch_preprocess.cpp). It reads
 # map_data.json and writes map_data.ch.bin + map_data.ch.meta.json next to
 # it (hardcoded in ch_preprocess.cpp's own argv handling) - i.e. next to
 # MAP_DATA_PATH, in front-end/. This app wants that generated pair to live
@@ -67,32 +67,32 @@ ICON_MAX_BYTES = 3 * 1024 * 1024
 # "Recalculate CH" sidebar button / POST /api/recalc-ch below) rather than
 # automatic on every save, since a save can happen much more often than the
 # routing graph actually needs to be refreshed.
-CH_DIR = os.path.join(BACKEND_DIR, "ch")
+CH_DIR = os.path.join(BACKEND_DIR, "engine", "routes")
 CH_SRC = os.path.join(CH_DIR, "ch_preprocess.cpp")
 CH_EXE = os.path.join(CH_DIR, "ch_preprocess.exe" if os.name == "nt" else "ch_preprocess")
 CH_RAW_OUTPUT_BIN = os.path.join(FRONTEND_DIR, "map_data.ch.bin")
 CH_RAW_OUTPUT_META = os.path.join(FRONTEND_DIR, "map_data.ch.meta.json")
-CH_BIN_PATH = os.path.join(MAPS_DIR, "map_data.ch.bin")
-CH_META_PATH = os.path.join(MAPS_DIR, "map_data.ch.meta.json")
+CH_BIN_PATH = os.path.join(MAPS_DIR, "routing", "map_data.ch.bin")
+CH_META_PATH = os.path.join(MAPS_DIR, "routing", "map_data.ch.meta.json")
 
-# ch/ch_query.cpp - the permanent bidirectional-Dijkstra/CH point-to-point
+# engine/routes/ch_query.cpp - the permanent bidirectional-Dijkstra/CH point-to-point
 # query engine. Reads map_data.ch.bin (never map_data.json) and answers a
 # single start/end query. Compiled on demand the same way as ch_preprocess.
 CH_QUERY_SRC = os.path.join(CH_DIR, "ch_query.cpp")
 CH_QUERY_EXE = os.path.join(CH_DIR, "ch_query.exe" if os.name == "nt" else "ch_query")
 
-# backend/sim/sim_engine.cpp - the real-time vehicle simulation engine (see
+# backend/engine/traffic/sim_engine.cpp - the real-time vehicle simulation engine (see
 # its own header comment). Unlike the CH tools, this is a long-running
 # process with a websocket server, not a one-shot query - /api/sim/start
 # spawns it as a background subprocess and /api/sim/stop tears it down;
 # nothing here talks to it directly once it's running, the front-end
-# (front-end/sim-client.js) connects its own websocket straight to
+# (front-end/js/simulation/sim-client.js) connects its own websocket straight to
 # SIM_ENGINE_PORT. Windows-only for now (winsock2, like the rest of this
 # project's toolchain assumptions).
-SIM_DIR = os.path.join(BACKEND_DIR, "sim")
+SIM_DIR = os.path.join(BACKEND_DIR, "engine", "traffic")
 SIM_SRC = os.path.join(SIM_DIR, "sim_engine.cpp")
 SIM_EXE = os.path.join(SIM_DIR, "sim_engine.exe" if os.name == "nt" else "sim_engine")
-SIM_VEHICLES_PATH = os.path.join(MAPS_DIR, "vehicles.json")
+SIM_VEHICLES_PATH = os.path.join(MAPS_DIR, "vehicles", "vehicles.json")
 SIM_LOG_PATH = os.path.join(SIM_DIR, "sim_engine.log")
 SIM_DEFAULT_PORT = 8766
 
@@ -112,7 +112,8 @@ def ensure_sim_engine_binary():
     real-time pacing precision - see TimerResolutionGuard there)."""
     if not os.path.exists(SIM_SRC):
         return False
-    sources = [os.path.join(SIM_DIR, f) for f in os.listdir(SIM_DIR) if f.endswith((".cpp", ".hpp"))]
+    sources = [SIM_SRC] + [os.path.join(folder, f) for folder, _, files in os.walk(os.path.dirname(SIM_DIR))
+                           for f in files if f.endswith(".hpp")]
     if os.path.exists(SIM_EXE) and os.path.getmtime(SIM_EXE) >= max(map(os.path.getmtime, sources)):
         return True
 
@@ -168,7 +169,7 @@ def start_sim_engine(opts):
     vehicles_path = opts.get("vehiclesPath") or SIM_VEHICLES_PATH
     if not os.path.exists(vehicles_path):
         return {"ok": False, "error": f"vehicle manifest not found at {vehicles_path} - "
-                                       f"run backend/generate_vehicles.py first"}
+                                       f"run backend/tools/traffic/generate_vehicles.py first"}
     if not ensure_sim_engine_binary():
         return {"ok": False, "error": "sim_engine.exe not available (g++ missing or build failed - check server console)"}
 
@@ -477,8 +478,8 @@ def testsuite_log_tail(run_id, lines=12):
 # map_data.json. Set FEAR_AUTOSTART=0 to skip launching it.
 # ============================================================
 FEAR_API_PORT = int(os.environ.get("FEAR_API_PORT", "8080"))
-FEAR_DIR = os.path.join(BACKEND_DIR, "fear_backend")
-FEAR_LOG_PATH = os.path.join(FEAR_DIR, "fear_backend.log")
+FEAR_DATA_DIR = os.path.join(BACKEND_DIR, "fear_backend", "data")
+FEAR_LOG_PATH = os.path.join(FEAR_DATA_DIR, "fear_backend.log")
 
 FEAR_BACKEND_PROC = None   # subprocess.Popen | None
 
@@ -524,6 +525,7 @@ def start_fear_backend():
         _fear_log(f"fear_backend NOT started - missing {', '.join(missing)} for {sys.executable} "
                   f"(pip install {' '.join(missing)})")
         return
+    os.makedirs(FEAR_DATA_DIR, exist_ok=True)
     log_f = open(FEAR_LOG_PATH, "w", encoding="utf-8")
     FEAR_BACKEND_PROC = subprocess.Popen(
         [sys.executable, "-m", "uvicorn", "backend.fear_backend.main:app",
@@ -557,7 +559,7 @@ def stop_fear_backend():
 
 # ============================================================
 # EXTERNAL SIGNAL CONTROL - lets any process (a Python or C++ script, see
-# backend/signal_control.py and backend/signal_control_example.cpp, or the
+# backend/tools/traffic/signal_control.py and backend/tools/traffic/signal_control_example.cpp, or the
 # "Test override" button in the simulation viewer's own inspector) take
 # control of a traffic light intersection over plain HTTP.
 #
@@ -566,7 +568,7 @@ def stop_fear_backend():
 # approach at that node, and doesn't persist across a server restart. All the
 # real meaning - forcing one approach green and every other red, freezing
 # that intersection's phase clock while held, resuming it on release - lives
-# entirely in the front-end (see front-end/redlight.js's "External control"
+# entirely in the front-end (see front-end/js/core/redlight.js's "External control"
 # section), which polls GET /api/signal/overrides and reacts to whatever's
 # here. An unrecognized nodeId/wayId is simply ignored client-side (or, for a
 # wayId that doesn't match any real approach, every lamp at that
@@ -582,7 +584,7 @@ def stop_fear_backend():
 # of the (up to) 8 individual lamps at a 4-way intersection; multiple
 # entries can force an arbitrary combination green at once - e.g. an entire
 # approach (both its movements) or one of the paired-4-way scheme's own
-# phases (see front-end/redlight.js's "Paired 4-way choreography" section).
+# phases (see front-end/js/core/redlight.js's "Paired 4-way choreography" section).
 #
 # For backward compatibility, a request may instead send the OLDER
 # {"wayId": str|None} shape (no movement granularity) - see do_POST below,
@@ -665,7 +667,7 @@ def _run_ch_preprocess_locked():
         # ch_preprocess.exe always writes next to its input (front-end/) -
         # relocate the pair into maps/, this app's actual read location for
         # them (see the CH_BIN_PATH/CH_META_PATH comment above).
-        os.makedirs(MAPS_DIR, exist_ok=True)
+        os.makedirs(os.path.dirname(CH_BIN_PATH), exist_ok=True)
         if os.path.exists(CH_RAW_OUTPUT_BIN):
             os.replace(CH_RAW_OUTPUT_BIN, CH_BIN_PATH)
         if os.path.exists(CH_RAW_OUTPUT_META):
@@ -930,9 +932,9 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return
 
         # ============================================================
-        # LIVE SIMULATION ENGINE lifecycle - start/stop backend/sim/sim_engine.exe
+        # LIVE SIMULATION ENGINE lifecycle - start/stop backend/engine/traffic/sim_engine.exe
         # as a background subprocess. The engine's own websocket server (not
-        # this HTTP server) streams vehicle positions; front-end/sim-client.js
+        # this HTTP server) streams vehicle positions; front-end/js/simulation/sim-client.js
         # connects to it directly at ws://127.0.0.1:<port> once /api/sim/start
         # reports "started". See start_sim_engine()'s docstring for the body
         # shape (all fields optional).
@@ -1031,10 +1033,10 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                     self._send_json(409, {"ok": False, "conflict": True, "serverSavedAt": current,
                                           "error": "the map on the server changed after this editor loaded it"})
                     return
-            # One approach green at a time, whatever the editor sent - see backend/signal_rules.py.
+            # One approach green at a time, whatever the editor sent - see backend/tools/maps/signal_rules.py.
             if HERE not in sys.path:  # main() chdirs into front-end/; keep backend/ importable however serve.py was launched
                 sys.path.insert(0, HERE)
-            from backend.signal_rules import normalize_signals
+            from backend.tools.maps.signal_rules import normalize_signals
             signal_fix = normalize_signals(data)
 
             # Write to a temp file first and rename over the original so a

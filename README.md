@@ -76,7 +76,7 @@ To stop it sleeping, open **Settings → System → Power**. Under **Screen, sle
 | `Android apps/` | The two phone apps (`.apk`) and **Install on phone (USB).bat**. |
 | `For other computers/` | Browser shortcuts to copy onto other computers. |
 | `launcher/` | The script behind all of these (`fear.ps1`), the icons, **Make shortcuts.bat** and **Build phone apps.bat**. |
-| `logs/server.log` | What FEAR printed since its last start. The backend's own log is `traffic light revamped/backend/fear_backend/fear_backend.log`. |
+| `logs/server.log` | What FEAR printed since its last start. The backend's own log is `traffic light revamped/backend/fear_backend/data/fear_backend.log`. |
 
 ---
 
@@ -177,7 +177,7 @@ Double-click **`Android apps/Install on phone (USB).bat`** and follow the steps 
 Do this only when FEAR moves to a new server computer, or runs on a computer for the first time. **FEAR runs on one computer at a time.**
 
 1. **Stop FEAR on the old computer.** Copy this whole folder to the new computer. Everything is in it:
-   - the database: accounts, incidents and vehicles, in `traffic light revamped/backend/fear_backend/fear.db`;
+   - the database: accounts, incidents and vehicles, in `traffic light revamped/backend/fear_backend/data/fear.db`;
    - the map, the apps and the traffic engine.
 2. On the new computer, double-click **`Set up FEAR (first time).bat`**. It:
    - installs Python 3.13 if the computer has no Python 3.10 or newer (it asks first);
@@ -187,7 +187,7 @@ Do this only when FEAR moves to a new server computer, or runs on a computer for
 3. Start FEAR. When Windows asks whether Python may use networks, click **Allow**. Without that, computers and phones on the same Wi-Fi can't connect, although the internet address still works.
 4. Move the internet address, as described in [section 5](#5-the-internet-address).
 
-The voice features (speech to text and the AI responder) use a Sarvam AI key. It's stored in `traffic light revamped/backend/fear_backend/local_secrets.json`, which travels with the folder. Keep that file private.
+The voice features (speech to text and the AI responder) use a Sarvam AI key. It's stored in `traffic light revamped/backend/fear_backend/data/local_secrets.json`, which travels with the folder. Keep that file private.
 
 ---
 
@@ -209,7 +209,7 @@ That's why the apps have it built in and QR codes are optional.
   2. Run this once in PowerShell on the new computer:
      ```powershell
      cd "<FEAR folder>\traffic light revamped\backend"
-     ..\..\.venv\Scripts\python.exe setup_permanent_link.py app.fearsystem.me
+     ..\..\.venv\Scripts\python.exe tools\setup\setup_permanent_link.py app.fearsystem.me
      ```
   3. Restart FEAR. The address then points at the new computer.
   4. Don't run FEAR on the old computer anymore. Two computers on one address would split the users between two different FEARs.
@@ -244,16 +244,45 @@ FEAR System/
 ├─ For other computers/     browser shortcuts
 ├─ requirements.txt         the server's Python packages
 ├─ tools/cloudflared/       the internet link (Cloudflare Tunnel client)
+├─ research/                the FEAR-NCO study: emergency routes and signals planned together
 ├─ apps/                    Flutter: fear_public (FEAR), fear_gov (FEAR Command app + web dashboard), fear_core (shared)
 └─ traffic light revamped/
    ├─ serve.py              GUI server (port 8765, this computer only); starts the backend and the traffic engine
-   ├─ front-end/            GUI: simulation.html (viewer + FEAR Command panel), index.html (map editor)
-   ├─ maps/                 map sources and the routing index
-   ├─ testsuite/            a simulated day under all three signal modes, compared (see its README)
+   ├─ docs/                 IMPLEMENTATION_STATUS.md
+   ├─ front-end/            the GUI's pages (simulation.html, editor.html, index.html) and the live map_data.json
+   │  ├─ js/core/           map drawing, settings, traffic lights: used by every page
+   │  ├─ js/areas/          zones and jurisdictions
+   │  ├─ js/editor/         the map editor, map import, route test
+   │  ├─ js/simulation/     the simulation page, FEAR Command panel, test suite panel, phone view
+   │  ├─ css/               style sheets
+   │  └─ tests/
+   ├─ maps/
+   │  ├─ sources/           the OpenStreetMap and SUMO files the map was made from
+   │  ├─ imports/           areas imported later
+   │  ├─ routing/           the route index, built from the map
+   │  ├─ vehicles/          a day's planned traffic
+   │  └─ backups/           earlier copies of map_data.json
+   ├─ testsuite/            simulated days under all three signal modes, compared (see its README)
+   │  ├─ reports/           the analysis, dashboard and heatmap code
+   │  └─ results/           finished runs
    └─ backend/
-      ├─ fear_backend/      FastAPI backend (port 8080): accounts, incidents, dispatch, AI triage, live socket, /get
-      ├─ sim/               C++ traffic engine (sim_engine.exe, WebSocket on 8766)
-      └─ ch/                C++ route planner (contraction hierarchies)
+      ├─ fear_backend/      FastAPI backend (port 8080), started from main.py
+      │  ├─ core/           settings, database, table layout, passwords
+      │  ├─ accounts/       sign-in, roles, staff, demo data
+      │  ├─ api/            the web addresses the apps and the control room call
+      │  ├─ emergency/      emergencies, triage, AI dispatch, voice responder
+      │  ├─ maps/           coordinates, places, routes, directions, traffic-light lamps
+      │  ├─ streaming/      live positions: the traffic engine link and the live sockets
+      │  ├─ network/        finding the server, the internet link, app downloads
+      │  └─ data/           this computer's own files: database, keys, internet link, log. Keep private.
+      ├─ engine/            C++
+      │  ├─ traffic/        traffic engine (sim_engine.exe, WebSocket on 8766)
+      │  ├─ routes/         route planner (contraction hierarchies)
+      │  └─ common/         JSON reader both use
+      └─ tools/             run by hand, or by the backend when needed
+         ├─ maps/           building, importing and repairing the map
+         ├─ traffic/        planning a day's vehicles; controlling signals from another program
+         └─ setup/          the permanent internet address
 ```
 
 - **Run it by hand** (shows the console output):
@@ -263,7 +292,7 @@ FEAR System/
   ```
   - `serve.py` opens the map editor.
   - Set `FEAR_OPEN_BROWSER=0` to stop it opening a browser.
-  - Fresh demo data, with FEAR stopped: `..\.venv\Scripts\python.exe -m backend.fear_backend.seed_demo --reset`. This writes new logins to `apps/DEMO_CREDENTIALS.md`.
+  - Fresh demo data, with FEAR stopped: `..\.venv\Scripts\python.exe -m backend.fear_backend.accounts.seed_demo --reset`. This writes new logins to `apps/DEMO_CREDENTIALS.md`.
 - **Rebuild the apps:**
   - **`launcher/Build phone apps.bat`** builds both APKs and the web dashboard, then copies the APKs into `Android apps/`. It needs Flutter on `PATH` or in `C:\flutter\flutter`.
   - The commands it runs:
@@ -274,5 +303,5 @@ FEAR System/
 - **Traffic test suite:** simulates one or more days, 05:00 to 23:00, under all three signal modes and compares them in a dashboard and a heatmap. Run it from the simulation page (sidebar, **Traffic Test Suite**: settings, progress and every past run's results) or with `traffic light revamped/testsuite/Run traffic test.bat`. See `traffic light revamped/testsuite/README.md`.
 - **More documentation:**
   - `apps/README.md` covers features, roles and permissions, the AI dispatch agent, the voice responder, signals and phones in detail;
-  - `traffic light revamped/IMPLEMENTATION_STATUS.md`;
+  - `traffic light revamped/docs/IMPLEMENTATION_STATUS.md`;
   - `CLAUDE.md` and `graphify-out/` hold the code knowledge graph.

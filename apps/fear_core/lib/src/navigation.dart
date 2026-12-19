@@ -8,7 +8,7 @@ import 'format.dart';
 import 'location.dart';
 
 /// Turn-by-turn guidance along a route from the backend (points + steps, see
-/// fear_backend/navigation.py): where you are along it, the next manoeuvre
+/// fear_backend/maps/navigation.py): where you are along it, the next manoeuvre
 /// and how far away it is, spoken prompts, and an off-route signal so the
 /// screen can ask for a new route.
 class NavSession extends ChangeNotifier {

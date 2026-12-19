@@ -1,0 +1,16 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "control-room-test",
+      "runtimeExecutable": "D:\\coding\\python\\F.E.A.R. System\\.venv\\Scripts\\python.exe",
+      "runtimeArgs": [
+        "traffic light revamped\\serve.py",
+        "--port",
+        "8775",
+        "--no-browser"
+      ],
+      "port": 8775
+    }
+  ]
+}

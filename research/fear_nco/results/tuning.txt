@@ -1,0 +1,21 @@
+4 apart        greedy-mp                          EV/free  1.40  late 12.5%  late(urgent) 17.0%  car delay 132.04  qmax  58.1  real/predicted 0.00 p90 0.00
+10 apart        greedy-mp                          EV/free  1.47  late 13.1%  late(urgent) 18.9%  car delay 143.24  qmax  71.4  real/predicted 0.00 p90 0.00
+8 to one place greedy-mp                          EV/free  1.54  late 18.8%  late(urgent) 33.3%  car delay 136.67  qmax  72.8  real/predicted 0.00 p90 0.00
+4 apart        urgent-mp                          EV/free  1.42  late 10.9%  late(urgent) 14.9%  car delay 132.08  qmax  57.2  real/predicted 0.00 p90 0.00
+10 apart        urgent-mp                          EV/free  1.54  late 14.4%  late(urgent) 17.0%  car delay 144.02  qmax  68.7  real/predicted 0.00 p90 0.00
+8 to one place urgent-mp                          EV/free  1.56  late 15.6%  late(urgent) 26.4%  car delay 137.19  qmax  74.3  real/predicted 0.00 p90 0.00
+4 apart        nco                                EV/free  1.47  late 14.1%  late(urgent) 19.1%  car delay 127.29  qmax  53.5  real/predicted 1.00 p90 1.20
+10 apart        nco                                EV/free  1.50  late 12.5%  late(urgent) 18.9%  car delay 131.29  qmax  52.9  real/predicted 1.00 p90 1.20
+8 to one place nco                                EV/free  1.56  late 15.6%  late(urgent) 27.8%  car delay 131.35  qmax  59.6  real/predicted 1.03 p90 1.27
+4 apart        nco-hold                           EV/free  1.44  late  9.4%  late(urgent) 12.8%  car delay 125.43  qmax  49.4  real/predicted 0.97 p90 1.19
+10 apart        nco-hold                           EV/free  1.59  late 21.9%  late(urgent) 30.2%  car delay 131.70  qmax  55.0  real/predicted 1.04 p90 1.51
+8 to one place nco-hold                           EV/free  1.55  late 18.8%  late(urgent) 33.3%  car delay 129.36  qmax  54.0  real/predicted 1.02 p90 1.22
+4 apart        nco-commit                         EV/free  1.51  late 17.2%  late(urgent) 23.4%  car delay 127.48  qmax  53.5  real/predicted 1.02 p90 1.30
+10 apart        nco-commit                         EV/free  1.51  late 12.5%  late(urgent) 18.9%  car delay 132.50  qmax  56.6  real/predicted 1.00 p90 1.21
+8 to one place nco-commit                         EV/free  1.59  late 20.3%  late(urgent) 34.7%  car delay 129.92  qmax  52.4  real/predicted 1.04 p90 1.26
+4 apart        nco-lead                           EV/free  1.43  late 14.1%  late(urgent) 19.1%  car delay 126.60  qmax  51.6  real/predicted 0.99 p90 1.13
+10 apart        nco-lead                           EV/free  1.47  late 11.2%  late(urgent) 17.0%  car delay 133.55  qmax  56.4  real/predicted 0.98 p90 1.19
+8 to one place nco-lead                           EV/free  1.55  late 15.6%  late(urgent) 27.8%  car delay 132.78  qmax  59.6  real/predicted 1.00 p90 1.29
+4 apart        nco:spread=0.6                     EV/free  1.47  late 17.2%  late(urgent) 23.4%  car delay 126.65  qmax  51.9  real/predicted 1.01 p90 1.18
+10 apart        nco:spread=0.6                     EV/free  1.47  late 14.4%  late(urgent) 21.7%  car delay 131.97  qmax  55.2  real/predicted 0.99 p90 1.18
+8 to one place nco:spread=0.6                     EV/free  1.58  late 18.8%  late(urgent) 31.9%  car delay 130.82  qmax  56.5  real/predicted 1.02 p90 1.33

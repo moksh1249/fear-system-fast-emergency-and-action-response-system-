@@ -1,7 +1,7 @@
 // node front-end/tests/area-geometry.test.js
 "use strict";
 const assert = require("assert");
-const G = require("../area-geometry.js");
+const G = require("../js/areas/area-geometry.js");
 let seed = 7;
 const rnd = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
 const sq = (x, y, w, h = w) => [[[{ x, y }, { x: x + w, y }, { x: x + w, y: y + h }, { x, y: y + h }]]];

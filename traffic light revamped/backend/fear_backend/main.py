@@ -37,11 +37,20 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 
-from . import config, lan_discovery, map_data, security, sim_bridge
-from .db import get_conn, init_db
-from .sim_relay import relay
-from . import ai_dispatch, responder, bootstrap, downloads, gov_api, mapadmin_api, mapexport, netinfo, phones_api, profile_api, public_api, realtime, schema_v2
-from .live import hub
+from .core import config, security
+from .network import lan_discovery
+from .maps import map_data
+from .streaming import sim_bridge
+from .core.db import get_conn, init_db
+from .streaming.sim_relay import relay
+from .emergency import ai_dispatch, responder
+from .accounts import bootstrap
+from .network import downloads, netinfo
+from .api import gov_api, mapadmin_api, phones_api, profile_api, public_api
+from .maps import mapexport
+from .streaming import realtime
+from .core import schema_v2
+from .streaming.live import hub
 
 logger = logging.getLogger("fear_backend")
 
@@ -465,8 +474,8 @@ async def live_stream(ws: WebSocket):
 
 # ---------------------------------------------------------------------------
 # Map + routing - fear_system_deployable's in-app map. Everything here works
-# in the same local x/y metre space backend/sim/sim_engine.cpp and
-# front-end/map-core.js already use (see map_data.py's own docstring) - the
+# in the same local x/y metre space backend/engine/traffic/sim_engine.cpp and
+# front-end/js/core/map-core.js already use (see map_data.py's own docstring) - the
 # app converts its own GPS fix to x/y client-side and only ever sends/receives
 # x/y here, never lat/lon, so this module never needs an inverse projection.
 # ---------------------------------------------------------------------------

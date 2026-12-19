@@ -28,8 +28,8 @@ $GuiUrl   = 'http://127.0.0.1:8765/simulation.html'
 $GuiPing  = 'http://127.0.0.1:8765/api/signal/overrides'
 $ApiPing  = 'http://127.0.0.1:8080/health'
 $Servers  = 'http://127.0.0.1:8080/v2/servers'
-$LinkFile = Join-Path $AppDir 'backend\fear_backend\public_link.json'
-$ApiLog   = Join-Path $AppDir 'backend\fear_backend\fear_backend.log'
+$LinkFile = Join-Path $AppDir 'backend\fear_backend\data\public_link.json'
+$ApiLog   = Join-Path $AppDir 'backend\fear_backend\data\fear_backend.log'
 
 # ------------------------------------------------------------------ helpers
 
@@ -53,7 +53,7 @@ function Get-Json([string]$Url) {
 }
 
 function Get-PublicAddress {
-    # The permanent internet address (backend/setup_permanent_link.py), if this computer has one.
+    # The permanent internet address (backend/tools/setup/setup_permanent_link.py), if this computer has one.
     try {
         $s = Get-Content $LinkFile -Raw -ErrorAction Stop | ConvertFrom-Json
         if ($s.named -and $s.named.hostname -and (Test-Path $s.named.config)) { return "https://$($s.named.hostname)" }
@@ -290,9 +290,9 @@ function Install-Fear {
     Say '  Python packages: OK' Green
 
     $parts = [ordered]@{
-        'Traffic engine'        = 'backend\sim\sim_engine.exe'
-        'Route planner'         = 'backend\ch\ch_query.exe'
-        'Route index builder'   = 'backend\ch\ch_preprocess.exe'
+        'Traffic engine'        = 'backend\engine\traffic\sim_engine.exe'
+        'Route planner'         = 'backend\engine\routes\ch_query.exe'
+        'Route index builder'   = 'backend\engine\routes\ch_preprocess.exe'
     }
     foreach ($k in $parts.Keys) {
         if (Test-Path (Join-Path $AppDir $parts[$k])) { Say "  ${k}: OK" Green }
