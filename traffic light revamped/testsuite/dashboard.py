@@ -19,7 +19,7 @@ PAGE = r"""<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Traffic test run __RUN__</title>
+<title>__TITLE__</title>
 __FONTS__
 <style>
 __CSS__
@@ -41,49 +41,7 @@ dl.defs dd { margin: 0; color: var(--text-secondary); }
 </head>
 <body>
 <div class="viz-root" id="root">
-<header class="band">
-<span class="kicker">FEAR · Traffic test suite</span>
-<h1 id="title"></h1>
-<p class="sub" id="subtitle"></p>
-<div class="settings" id="settings"></div>
-<div class="legend" id="legend"></div>
-<div id="failed"></div>
-</header>
-<main class="content">
-
-<h2>Scoreboard</h2>
-<p class="sub">The main measures side by side. The best mode on each row is highlighted and ticked.</p>
-<div class="card table-wrap"><table class="scoreboard" id="scoreboard"></table></div>
-
-<h2>Key results</h2>
-<p class="sub">Each panel compares the modes on one measure. Shorter bars are better unless the panel says otherwise.</p>
-<div class="grid" id="kpis"></div>
-
-<h2>Through the day</h2>
-<p class="sub">Five-minute averages from 05:00. Hover a chart (or focus it and use the arrow keys) to read every mode at that time.</p>
-<div class="grid wide" id="series"></div>
-
-<h2>Trips by the hour they were due to leave</h2>
-<div class="grid wide" id="hourly"></div>
-
-<h2>Emergency response</h2>
-<p class="sub">Time from the call to the emergency vehicle reaching the incident. Emergency vehicles always get onto the road at once, so they never wait to leave.</p>
-<div class="grid wide" id="emergency"></div>
-
-<h2>By kind of trip</h2>
-<div class="grid wide" id="groups"></div>
-
-<h2>Bottlenecks</h2>
-<p class="sub">Junctions where vehicles spent the most time queuing (crawling within 120 m of the junction), and roads with the most time spent below 35% of the speed limit. The heatmap shows where and when.</p>
-<div class="grid wide" id="bottlenecks"></div>
-
-<h2>The day that was simulated</h2>
-<div class="grid wide" id="demand"></div>
-
-<h2>Definitions</h2>
-<div class="card"><dl class="defs" id="defs"></dl></div>
-</main>
-</div>
+__BODY__</div>
 <div class="tip hidden" id="tip"></div>
 
 <script>
@@ -109,7 +67,7 @@ const get = (o, p) => p.split(".").reduce((a, k) => a == null ? a : a[k], o);
 const tip = document.getElementById("tip");
 
 function niceTicks(max, n = 4) {
-  if (!(max > 0)) return [0, 1];
+  if (!(max > 0.02)) return [0, 1]; // nothing but zeros at the precision shown
   const raw = max / n, mag = Math.pow(10, Math.floor(Math.log10(raw)));
   const step = [1, 2, 2.5, 5, 10].map(s => s * mag).find(s => s >= raw);
   const out = []; for (let v = 0; v <= max + step * 0.001; v += step) out.push(+v.toFixed(10));
@@ -173,7 +131,8 @@ function barCard(parentId, title, unit, better, values, note, valueFmt) {
 }
 
 // Lines over the day, one per mode, one y-axis.
-function lineCard(parentId, title, note, xs, seriesByMode, yFmt, xLabelFmt = clock) {
+// opt.ticks: x positions to label, when xs is not a time of day. opt.dots: mark every point.
+function lineCard(parentId, title, note, xs, seriesByMode, yFmt, xLabelFmt = clock, opt = {}) {
   const c = card(parentId, title, note);
   const W = 620, H = 220, L = 46, Rm = 12, T = 8, B = 26;
   const svg = sv("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": title }, c);
@@ -184,11 +143,14 @@ function lineCard(parentId, title, note, xs, seriesByMode, yFmt, xLabelFmt = clo
   const X = x => L + (W - L - Rm) * (x - x0) / Math.max(1e-9, x1 - x0), Y = v => T + (H - T - B) * (1 - v / top);
   ticks.forEach(v => { sv("line", { x1: L, x2: W - Rm, y1: Y(v), y2: Y(v), class: v === 0 ? "baseline" : "gridline" }, svg); sv("text", { x: L - 6, y: Y(v) + 4, "text-anchor": "end", text: tickFmt(v) }, svg); });
   const hourStep = (x1 - x0) > 8 * 3600 ? 3 * 3600 : (x1 - x0) > 2 * 3600 ? 3600 : 900;
-  for (let t = Math.ceil(x0 / hourStep) * hourStep; t <= x1; t += hourStep) sv("text", { x: X(t), y: H - 6, "text-anchor": "middle", text: xLabelFmt(t) }, svg);
+  const xTicks = opt.ticks || [];
+  if (!opt.ticks) for (let t = Math.ceil(x0 / hourStep) * hourStep; t <= x1; t += hourStep) xTicks.push(t);
+  for (const t of xTicks) sv("text", { x: X(t), y: H - 6, "text-anchor": "middle", text: xLabelFmt(t) }, svg);
   ms.forEach(m => {
     let d = "", pen = false;
     seriesByMode[m].forEach((v, i) => { if (v == null) { pen = false; return; } d += (pen ? "L" : "M") + X(xs[i]).toFixed(1) + "," + Y(v).toFixed(1); pen = true; });
     sv("path", { d, fill: "none", stroke: col(m), "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" }, svg);
+    if (opt.dots) seriesByMode[m].forEach((v, i) => { if (v != null) sv("circle", { cx: X(xs[i]), cy: Y(v), r: 4, fill: col(m), stroke: "var(--surface-1)", "stroke-width": 2 }, svg); });
   });
   const hair = sv("line", { y1: T, y2: H - B, class: "xhair", visibility: "hidden" }, svg);
   const dots = ms.map(m => sv("circle", { r: 4, fill: col(m), stroke: "var(--surface-1)", "stroke-width": 2, visibility: "hidden" }, svg));
@@ -212,7 +174,7 @@ function lineCard(parentId, title, note, xs, seriesByMode, yFmt, xLabelFmt = clo
     cur = Math.max(0, Math.min(xs.length - 1, cur + (e.key === "ArrowRight" ? 1 : -1)));
     const b = svg.getBoundingClientRect(); showTip({ clientX: b.left + X(xs[cur]) / W * b.width, clientY: b.top }, xLabelFmt(xs[cur]), at(cur)); e.preventDefault();
   });
-  withTable(c, svg, ["Time", ...ms.map(label)], xs.map((x, i) => [xLabelFmt(x), ...ms.map(m => seriesByMode[m][i] == null ? "–" : yFmt(seriesByMode[m][i]))]));
+  withTable(c, svg, [opt.ticks ? "Day" : "Time", ...ms.map(label)], xs.map((x, i) => [xLabelFmt(x), ...ms.map(m => seriesByMode[m][i] == null ? "–" : yFmt(seriesByMode[m][i]))]));
 }
 
 function tableCard(parentId, title, note, headers, rows, bestCols) {
@@ -225,12 +187,62 @@ function tableCard(parentId, title, note, headers, rows, bestCols) {
   return c;
 }
 
-// ---- header ----
+__SCRIPT__</script>
+</body>
+</html>
+"""
+
+BODY = r"""<header class="band">
+<span class="kicker">FEAR · Traffic test suite</span>
+<h1 id="title"></h1>
+<p class="sub" id="subtitle"></p>
+<div class="settings" id="settings"></div>
+<div class="legend" id="legend"></div>
+<div id="failed"></div>
+</header>
+<main class="content">
+
+<h2>Scoreboard</h2>
+<p class="sub">The main measures side by side. The best mode on each row is highlighted and ticked.</p>
+<div class="card table-wrap"><table class="scoreboard" id="scoreboard"></table></div>
+
+<h2>Key results</h2>
+<p class="sub">Each panel compares the modes on one measure. Shorter bars are better unless the panel says otherwise.</p>
+<div class="grid" id="kpis"></div>
+
+<h2>Through the day</h2>
+<p class="sub">Five-minute averages from 05:00. Hover a chart (or focus it and use the arrow keys) to read every mode at that time.</p>
+<div class="grid wide" id="series"></div>
+
+<h2>Trips by the hour they were due to leave</h2>
+<div class="grid wide" id="hourly"></div>
+
+<h2>Emergency response</h2>
+<p class="sub">Time from the call to the emergency vehicle reaching the incident. Emergency vehicles always get onto the road at once, so they never wait to leave.</p>
+<div class="grid wide" id="emergency"></div>
+
+<h2>By kind of trip</h2>
+<div class="grid wide" id="groups"></div>
+
+<h2>Bottlenecks</h2>
+<p class="sub">Junctions where vehicles spent the most time queuing (crawling within 120 m of the junction), and roads with the most time spent below 35% of the speed limit. The heatmap shows where and when.</p>
+<div class="grid wide" id="bottlenecks"></div>
+
+<h2>The day that was simulated</h2>
+<div class="grid wide" id="demand"></div>
+
+<h2>Definitions</h2>
+<div class="card"><dl class="defs" id="defs"></dl></div>
+</main>
+"""
+
+SCRIPT = r"""// ---- header ----
 const tr = R.testRun, st = R.settings;
-document.getElementById("title").textContent = `Traffic test run, ${tr.startedAt.replace("T", " ")}`;
+document.getElementById("title").textContent = `${tr.day ? `Day ${tr.day} of a several-day test` : "Traffic test run"}, ${tr.startedAt.replace("T", " ")}`;
+if (tr.day) { const a = el("a", { class: "btn", href: "../dashboard.html", text: "← All days" }); a.style.cssText = "display:inline-block;text-decoration:none;margin-bottom:10px"; document.getElementById("subtitle").before(a); }
 document.getElementById("subtitle").textContent = `Simulated ${st.day} of a day planned with ${R.demand.trips.toLocaleString()} trips by ${R.demand.people.toLocaleString()} people, replayed under each signal-control mode. Same trips, same drivers, same map in every mode; only the signals differ.`;
 const sets = document.getElementById("settings");
-[["Peak vehicles", st.maxVehicles.toLocaleString()], ["Area", st.city], ["Speed", st.speed === "max" ? "as fast as possible" : st.speed + "× real time"],
+[["Trips planned", R.demand.trips.toLocaleString()], ["Most on the road", st.maxVehicles ? st.maxVehicles.toLocaleString() : "no limit"], ["Area", st.city], ["Speed", st.speed === "max" ? "as fast as possible" : st.speed + "× real time"],
  ["Simulated", st.simulatedHours < 1 ? fmt(st.simulatedHours * 60, 0) + " min" : fmt(st.simulatedHours) + " h"], ["Computer time", tr.wallMinutes < 1 ? "under a minute" : fmt(tr.wallMinutes, 0) + " min"], ["Emergencies", R.demand.incidents], ["Seed", st.seed]]
   .forEach(([k, v]) => { const s = el("span", { class: "chip" }, sets); s.append(k + " "); el("b", { text: String(v) }, s); });
 if (tr.failedModes.length) el("div", { class: "failed", text: "The engine failed in: " + tr.failedModes.join(", ") + ". See engine.log in that mode's folder." }, document.getElementById("failed"));
@@ -273,7 +285,7 @@ barCard("kpis", "Average delay per trip", "min", "low", pick("avgDelayMin"), "Tr
 barCard("kpis", "Average red-light wait per trip", "min", "low", pick("avgRedWaitMin"));
 barCard("kpis", "Trips that arrived", "", "high", pick("trips.arrivedShare"), "Share of the day's trips that reached their destination by the end. Higher is better.", v => fmt(v * 100) + "%");
 barCard("kpis", "Average speed of arrived trips", "km/h", "high", pick("avgSpeedKmh"), "Distance over time on the road. Higher is better.");
-barCard("kpis", "Average wait to leave", "min", "low", pick("avgWaitToLeaveMin"), "Trips due while the road already held the peak number of vehicles.");
+barCard("kpis", "Average wait to leave", "min", "low", pick("avgWaitToLeaveMin"), "Trips due while there was no room to start: their road was full, or the limit on vehicles was reached.");
 barCard("kpis", "Vehicle-hours lost", "h", "low", pick("hoursLost"), "Delay, congestion of unfinished trips and waiting to leave, added up.", v => fmt(v, 0) + " h");
 barCard("kpis", "Emergency response, slowest 10%", "min", "low", pick("emergency.p90ResponseMin"));
 {
@@ -287,7 +299,7 @@ const ser = k => Object.fromEntries(MODES.map(m => [m, M[m].series[k]]));
 lineCard("series", "Vehicles on the road", null, xs, ser("onRoad"), v => fmt(v, 0));
 lineCard("series", "Average speed of vehicles on the road", "km/h", xs, ser("avgSpeedKmh"), v => fmt(v) + " km/h");
 lineCard("series", "Share of vehicles in congestion", "Slower than 10 km/h, in %.", xs, Object.fromEntries(MODES.map(m => [m, M[m].series.crawlingShare.map(v => v * 100)])), v => fmt(v) + "%");
-lineCard("series", "Trips waiting to leave", "Due, but the road already held the peak number of vehicles.", xs, ser("waitingToLeave"), v => fmt(v, 0));
+lineCard("series", "Trips waiting to leave", "Due, but no room to start yet.", xs, ser("waitingToLeave"), v => fmt(v, 0));
 
 // ---- hourly ----
 const hrs = M[MODES[0]].byHour.map((h, i) => i * 3600);
@@ -379,16 +391,19 @@ MODES.forEach(m => {
 // ---- definitions ----
 const dl = document.getElementById("defs");
 Object.entries(R.definitions || {}).forEach(([k, v]) => { el("dt", { text: k }, dl); el("dd", { text: v }, dl); });
-</script>
-</body>
-</html>
 """
 
 
-def write(run_dir, results):
+def page(title, body, script, results, css=""):
+    """The shared frame and chart code around one page's own body and script
+    (days.py draws the comparison of several days with it too)."""
     data = json.dumps(results, separators=(",", ":")).replace("</", "<\\/")
-    html = (PAGE.replace("__FONTS__", page_style.HEAD).replace("__CSS__", page_style.CSS)
-            .replace("__RUN__", results["testRun"]["id"]).replace("__DATA__", data))
+    return (PAGE.replace("__FONTS__", page_style.HEAD).replace("__CSS__", page_style.CSS + css).replace("__TITLE__", title)
+            .replace("__BODY__", body).replace("__SCRIPT__", script).replace("__DATA__", data))
+
+
+def write(run_dir, results):
+    html = page(f"Traffic test run {results['testRun']['id']}", BODY, SCRIPT, results)
     path = os.path.join(run_dir, "dashboard.html")
     with open(path, "w", encoding="utf-8") as f:
         f.write(html)

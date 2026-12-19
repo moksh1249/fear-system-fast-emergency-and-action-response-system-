@@ -419,12 +419,12 @@ struct TripSpec {
     bool emergency = false; // dispatched to an incident: drives there, then back to homeAmenityId
 };
 
-static std::vector<TripSpec> loadTrips(const JsonValue& root) {
-    const JsonValue* arr = root.find("vehicles");
-    if (!arr || arr->type != JsonValue::Type::Array) throw std::runtime_error("vehicles.json missing 'vehicles' array");
+// Reads the trips one at a time: a day can hold millions. `rest` receives the
+// file's other contents ("meta").
+static std::vector<TripSpec> loadTrips(const std::string& path, JsonValue& rest) {
     std::vector<TripSpec> out;
-    out.reserve(arr->arrVal.size());
-    for (auto& v : arr->arrVal) {
+    const std::string text = chReadFile(path);
+    rest = JsonParser(text).parseStreaming("vehicles", [&](const JsonValue& v) {
         TripSpec t;
         t.id = (int)v.num("id").value_or(0);
         t.vehicleType = v.str("vehicleType").value_or("car");
@@ -448,7 +448,8 @@ static std::vector<TripSpec> loadTrips(const JsonValue& root) {
         const JsonValue* em = v.find("emergency");
         t.emergency = em && em->type == JsonValue::Type::Bool && em->boolVal && isEmergencyCapable(t.vehicleType);
         out.push_back(std::move(t));
-    }
+    });
+    if (out.empty()) throw std::runtime_error("no trips in " + path);
     return out;
 }
 

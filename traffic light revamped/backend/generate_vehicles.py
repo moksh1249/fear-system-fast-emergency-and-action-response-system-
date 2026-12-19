@@ -7,7 +7,16 @@ The day runs from 05:00 to 23:00. Every trip carries its departure time
 order with `--schedule`; the live GUI, which ignores the times, simply keeps
 its chosen number of vehicles on the road by taking trips in this order.
 
-How much traffic, when. The number of vehicles on the road follows the daily
+How much traffic, when. There are two ways to say it:
+
+--trips N plans exactly N trips for the day (plus the emergencies), however
+many that is, and spreads their departures over the day by TRIP_CURVE:
+busiest at 10:00 and 17:00, high at 14:00, low at 06:00 and 22:00, moderate
+in between. Return journeys count towards N; when more people want to go home
+in a minute than the curve allows, the rest leave a little later.
+
+--max-vehicles N instead plans as many trips as it takes to keep the road
+filled to a peak of N. The number of vehicles on the road follows the daily
 curve in DAY_CURVE (a fraction of --max-vehicles): almost empty at 05:00,
 rising to the morning peak at 10:00, easing until 12:00, up again until
 14:00, down until 15:00, up to the evening peak at 17:00-18:00, easing until
@@ -40,6 +49,7 @@ The same seed, map and settings always give the same day.
 Run:
     python generate_vehicles.py                                  # whole map, peak 5000 on the road
     python generate_vehicles.py --city ghaziabad --max-vehicles 3000
+    python generate_vehicles.py --trips 1000000                  # exactly a million trips
     python generate_vehicles.py --list-cities
     python generate_vehicles.py --out-dir some/folder --csv
 """
@@ -69,6 +79,14 @@ DAY_CURVE = [
     (5.0, 0.03), (6.0, 0.10), (7.0, 0.30), (8.0, 0.60), (9.0, 0.85), (10.0, 1.00),
     (11.0, 0.78), (12.0, 0.62), (13.0, 0.74), (14.0, 0.82), (15.0, 0.66), (16.0, 0.82),
     (17.0, 0.97), (18.0, 1.00), (19.0, 0.78), (20.0, 0.52), (21.0, 0.28), (22.0, 0.12), (23.0, 0.04),
+]
+
+# --trips: how busy departures are at each hour, 1 = the busiest. Interpolated
+# linearly, then scaled so the day adds up to the number of trips asked for.
+TRIP_CURVE = [
+    (5.0, 0.06), (6.0, 0.15), (7.0, 0.35), (8.0, 0.55), (9.0, 0.80), (10.0, 1.00),
+    (11.0, 0.75), (12.0, 0.55), (13.0, 0.65), (14.0, 0.80), (15.0, 0.60), (16.0, 0.75),
+    (17.0, 1.00), (18.0, 0.80), (19.0, 0.60), (20.0, 0.50), (21.0, 0.35), (22.0, 0.15), (23.0, 0.05),
 ]
 
 # Mix of the ordinary traffic (emergency vehicles come from incidents only).
@@ -478,14 +496,26 @@ def find_emergency_depot_groups(map_data, city):
 # People and vehicles
 # ---------------------------------------------------------------------------
 
-def day_fraction(sec_of_day):
+def day_fraction(sec_of_day, curve=DAY_CURVE):
     h = sec_of_day / 3600.0
-    if h <= DAY_CURVE[0][0]:
-        return DAY_CURVE[0][1]
-    for (h0, f0), (h1, f1) in zip(DAY_CURVE, DAY_CURVE[1:]):
+    if h <= curve[0][0]:
+        return curve[0][1]
+    for (h0, f0), (h1, f1) in zip(curve, curve[1:]):
         if h <= h1:
             return f0 + (f1 - f0) * (h - h0) / (h1 - h0)
-    return DAY_CURVE[-1][1]
+    return curve[-1][1]
+
+
+def departures_per_minute(trips):
+    """Splits `trips` over the minutes of the day by TRIP_CURVE, adding up exactly."""
+    weights = [day_fraction(DAY_START_SEC + m * 60 + 30, TRIP_CURVE) for m in range((DAY_END_SEC - DAY_START_SEC) // 60)]
+    total, so_far, given, out = sum(weights), 0.0, 0, []
+    for w in weights:
+        so_far += w
+        upto = round(trips * so_far / total)
+        out.append(upto - given)
+        given = upto
+    return out
 
 
 def morning_commute_weight(sec_of_day):
@@ -530,7 +560,9 @@ def estimate_duration(city, a, b, vtype):
     return 45.0 + city.dist(a, b) * DETOUR / TYPICAL_SPEED.get(vtype, 7.0)
 
 
-def generate_day(map_data, city, max_vehicles, seed, commute_share, incidents_per_hour, vehicle_mix):
+def generate_day(map_data, city, max_vehicles, seed, commute_share, incidents_per_hour, vehicle_mix, trips_per_day=None):
+    """One day: exactly `trips_per_day` trips if given, else as many as keep
+    `max_vehicles` on the road at the peak. Emergencies come on top."""
     rng = random.Random(seed)
     mix_types = [t for t, w in vehicle_mix.items() if w > 0 and t in VEHICLE_PROFILES and t not in EMERGENCY_TYPES]
     mix = WeightedPicker(mix_types, [vehicle_mix[t] for t in mix_types])
@@ -545,11 +577,14 @@ def generate_day(map_data, city, max_vehicles, seed, commute_share, incidents_pe
     dropped_returns = 0
     carry = 0.0
     day_len = DAY_END_SEC - DAY_START_SEC
+    planned = departures_per_minute(trips_per_day) if trips_per_day else None
+    curve = TRIP_CURVE if planned else DAY_CURVE
 
     def start(trip, depart):
         trip["departSec"] = round(depart, 1)
         trips.append(trip)
-        heapq.heappush(ends, depart + estimate_duration(city, trip["startNodeId"], trip["endNodeId"], trip["vehicleType"]))
+        if not planned:
+            heapq.heappush(ends, depart + estimate_duration(city, trip["startNodeId"], trip["endNodeId"], trip["vehicleType"]))
         purpose_counts[trip["purpose"]] += 1
 
     def trip_of(vehicle, a, b, purpose):
@@ -576,11 +611,22 @@ def generate_day(map_data, city, max_vehicles, seed, commute_share, incidents_pe
         while ends and ends[0] <= t0:
             heapq.heappop(ends)
         obliged = due.pop(minute, [])
+        if planned:
+            for trip in obliged[planned[minute]:]:  # no room in this minute: they leave in the next
+                trip["departSec"] = t0 + 60.0 + trip["departSec"] % 60.0
+                if minute + 1 < len(planned):
+                    due[minute + 1].append(trip)
+                else:
+                    dropped_returns += 1
+            obliged = obliged[:planned[minute]]
         for trip in obliged:
             start(trip, trip["departSec"])
-        need = max_vehicles * day_fraction(sec_of_day + 30) - len(ends) + carry
-        n_new = max(0, int(need))
-        carry = need - n_new if need > 0 else 0.0
+        if planned:
+            n_new = planned[minute] - len(obliged)
+        else:
+            need = max_vehicles * day_fraction(sec_of_day + 30) - len(ends) + carry
+            n_new = max(0, int(need))
+            carry = need - n_new if need > 0 else 0.0
         commute_p = commute_share * morning_commute_weight(sec_of_day)
         midday = 12 * 3600 <= sec_of_day < 15 * 3600
         for _ in range(n_new):
@@ -617,7 +663,7 @@ def generate_day(map_data, city, max_vehicles, seed, commute_share, incidents_pe
     for i in range(n_incidents):
         while True:
             t = rng.random() * day_len
-            if rng.random() < 0.5 or rng.random() < day_fraction(DAY_START_SEC + t):
+            if rng.random() < 0.5 or rng.random() < day_fraction(DAY_START_SEC + t, curve):
                 break
         etype = type_pick.pick(rng)
         if not depots[etype]:
@@ -645,12 +691,13 @@ def generate_day(map_data, city, max_vehicles, seed, commute_share, incidents_pe
         "seed": seed,
         "city": city.name,
         "maxVehicles": max_vehicles,
+        "tripsPerDay": trips_per_day,
         "commuteShare": commute_share,
         "incidentsPerHour": incidents_per_hour,
         "vehicleMix": vehicle_mix,
         "dayStartSec": DAY_START_SEC,
         "dayEndSec": DAY_END_SEC,
-        "dayCurve": DAY_CURVE,
+        "dayCurve": curve,
         "trips": len(trips),
         "people": persons,
         "purposes": dict(purpose_counts),
@@ -669,11 +716,11 @@ def expected_on_road(city, trips):
     """Estimated vehicles on the road at each whole hour - a sanity check."""
     out = {}
     day_len = DAY_END_SEC - DAY_START_SEC
-    ends = sorted((t["departSec"], t["departSec"] + estimate_duration(city, t["startNodeId"], t["endNodeId"], t["vehicleType"]))
-                  for t in trips)
+    starts = sorted(t["departSec"] for t in trips)
+    ends = sorted(t["departSec"] + estimate_duration(city, t["startNodeId"], t["endNodeId"], t["vehicleType"]) for t in trips)
     for h in range(0, day_len // 3600 + 1):
         s = h * 3600
-        out[f"{5 + h:02d}:00"] = sum(1 for a, b in ends if a <= s < b)
+        out[f"{5 + h:02d}:00"] = bisect.bisect_right(starts, s) - bisect.bisect_right(ends, s)
     return out
 
 
@@ -686,7 +733,12 @@ def write_outputs(out_dir, meta, trips, write_csv):
     os.makedirs(out_dir, exist_ok=True)
     json_path = os.path.join(out_dir, "vehicles.json")
     with open(json_path, "w", encoding="utf-8") as f:
-        json.dump({"meta": meta, "vehicles": trips}, f, separators=(",", ":"))
+        # One trip per line, in blocks: a day can hold millions.
+        encode = json.JSONEncoder(separators=(",", ":")).encode
+        f.write('{"meta":' + encode(meta) + ',"vehicles":[\n')
+        for i in range(0, len(trips), 5000):
+            f.write((",\n" if i else "") + ",\n".join(map(encode, trips[i:i + 5000])))
+        f.write("\n]}\n")
     csv_path = None
     if write_csv:
         csv_path = os.path.join(out_dir, "vehicles.csv")
@@ -700,7 +752,10 @@ def write_outputs(out_dir, meta, trips, write_csv):
 
 def parse_args(argv):
     p = argparse.ArgumentParser(description="Generate a day (05:00-23:00) of vehicle trips for the simulation engine.")
-    p.add_argument("--max-vehicles", type=int, default=5000, help="vehicles on the road at the busiest time (default 5000)")
+    p.add_argument("--trips", type=int, default=None,
+                   help="exactly this many trips in the day, spread by the time-of-day curve (any number, e.g. 1000000)")
+    p.add_argument("--max-vehicles", type=int, default=5000,
+                   help="without --trips: as many trips as keep this many on the road at the busiest time (default 5000)")
     p.add_argument("--city", type=str, default=None, help="limit trips to one city drawn on the map (see --list-cities)")
     p.add_argument("--list-cities", action="store_true", help="print the cities drawn on the map and stop")
     p.add_argument("--commute-share", type=float, default=0.6,
@@ -723,8 +778,8 @@ def main(argv=None):
         for a in list_cities(map_data):
             print(a.get("name") or a["id"])
         return 0
-    if args.max_vehicles <= 0 or not 0 <= args.commute_share <= 1 or args.incidents_per_hour < 0:
-        print("--max-vehicles must be positive, --commute-share between 0 and 1, --incidents-per-hour not negative", file=sys.stderr)
+    if args.max_vehicles <= 0 or (args.trips is not None and args.trips <= 0) or not 0 <= args.commute_share <= 1 or args.incidents_per_hour < 0:
+        print("--trips and --max-vehicles must be positive, --commute-share between 0 and 1, --incidents-per-hour not negative", file=sys.stderr)
         return 1
     mix = DEFAULT_VEHICLE_MIX
     if args.vehicle_mix:
@@ -736,7 +791,7 @@ def main(argv=None):
     try:
         city = City(map_data, args.city)
         meta, trips, _ = generate_day(map_data, city, args.max_vehicles, args.seed, args.commute_share,
-                                      args.incidents_per_hour, mix)
+                                      args.incidents_per_hour, mix, args.trips)
     except ValueError as e:
         print(f"[generate_vehicles] {e}", file=sys.stderr)
         return 1

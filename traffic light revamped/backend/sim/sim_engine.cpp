@@ -1006,7 +1006,7 @@ static void handleCommand(const std::string& text, WsClient& fromClient, double&
             // location fix here verbatim. vehicleId is an opaque external
             // string id (fear_backend's own generated vehicle id, e.g.
             // "FV-XXXXXX"), never one of the ordinary int trip ids. Allocates
-            // a slot from the reserved live-vehicle tail (see main()'s
+            // a slot from the slots reserved for live vehicles (see main()'s
             // liveVehicleSlotBase) on first sight of a given vehicleId, and
             // reuses the same slot for every later update - see
             // Vehicle::externallyTracked's own comment for why this vehicle
@@ -1203,7 +1203,7 @@ int main(int argc, char** argv) {
         else if (a == "--schedule") schedule = true;
         else if (a == "--report") reportDir = nextVal(a.c_str());
         else if (a == "--pace") pace = std::stod(nextVal(a.c_str()));
-        else if (a == "--threads") threads = std::max(1, std::min(64, std::stoi(nextVal(a.c_str()))));
+        else if (a == "--threads") threads = std::max(1, std::stoi(nextVal(a.c_str())));
         else if (a == "--signal-mode") signalMode = signalModeFromString(nextVal(a.c_str()));
         else if (a == "--mode") simMode = simModeFromString(nextVal(a.c_str()));
         else { std::cerr << "unknown argument: " << a << "\n"; return 2; }
@@ -1219,8 +1219,8 @@ int main(int argc, char** argv) {
         ChGraph chg = loadChGraph(chPath);
         std::cerr << "[sim] CH graph: " << chg.n << " nodes\n";
 
-        JsonValue vehiclesRoot = JsonParser(chReadFile(vehiclesPath)).parse();
-        std::vector<TripSpec> trips = loadTrips(vehiclesRoot);
+        JsonValue vehiclesRoot; // everything in the file but the trips
+        std::vector<TripSpec> trips = loadTrips(vehiclesPath, vehiclesRoot);
         std::cerr << "[sim] loaded " << trips.size() << " trip specs (setup " << elapsedMs(t0) << " ms)\n";
 
         // Emergency depot -> routable node lookup (generate_vehicles.py's own
@@ -1247,29 +1247,21 @@ int main(int argc, char** argv) {
         if (concurrency < 0) concurrency = (long long)trips.size();
         concurrency = std::min<long long>(concurrency, (long long)trips.size());
 
-        // A reserved tail of slots beyond the ordinary trip-manifest range
-        // [0, trips.size()) - exclusively for live/GPS-tracked vehicles (see
-        // handleCommand's liveVehicleUpdate). The ordinary spawn path below
-        // only ever indexes [0, trips.size()), so these slots are never
-        // touched by it; liveSlotByExternalId tracks which external vehicle
-        // id (from fear_backend, a string like "FV-XXXXXX") currently owns
-        // which reserved index, so a repeat GPS fix for the same vehicle
-        // reuses its existing slot instead of allocating a new one.
-        // Vehicles live in a pool of slots, reused as trips end: a day can hold
-        // hundreds of thousands of trips but only `concurrency` (plus a few
-        // emergency vehicles, which never wait for room) are driving at once.
-        const long long EMERGENCY_RESERVE = 64;
-        const size_t poolSize = (size_t)std::min<long long>((long long)trips.size(), std::min<long long>(concurrency, 20000) + EMERGENCY_RESERVE);
-        std::vector<size_t> freeSlots;
-        for (size_t i = poolSize; i-- > 0;) freeSlots.push_back(i);
-        const size_t liveVehicleSlotBase = poolSize;
+        // Vehicles live in slots, reused as trips end: a day can hold millions
+        // of trips but only some are driving at once. The first
+        // MAX_LIVE_VEHICLES slots are kept for real, GPS-tracked vehicles (see
+        // handleCommand's liveVehicleUpdate; liveSlotByExternalId says which
+        // vehicle id owns which slot). The rest grow as needed, so nothing
+        // but --concurrency limits how many vehicles can be on the road.
+        const size_t liveVehicleSlotBase = 0;
         const int MAX_LIVE_VEHICLES = 64;
+        std::vector<size_t> freeSlots;
         std::unordered_map<std::string, int> liveSlotByExternalId;
         // Mirrors simMode as of the previous tick, so the main loop can act
         // once on a mode CHANGE (see step 0.6) rather than every tick.
         SimMode lastSimMode = simMode;
 
-        std::vector<Vehicle> vehicles(poolSize + MAX_LIVE_VEHICLES);
+        std::vector<Vehicle> vehicles(MAX_LIVE_VEHICLES);
         std::unique_ptr<DayRecorder> recorder;
         if (!reportDir.empty()) recorder = std::make_unique<DayRecorder>(rg, reportDir, simSeconds);
         const double dt = 1.0 / 20.0;
@@ -1278,11 +1270,18 @@ int main(int argc, char** argv) {
         std::deque<size_t> urgent; // emergency trips due to leave: they do not wait for room
         // Reroute searches chosen on one tick run in the background and are
         // applied on the next (see step 5.6).
-        struct Reroute { Vehicle* v; int tripIdx; size_t routeIdx; std::string from, to; double currentCost, newCost; std::vector<RouteStep> route; };
+        struct Reroute { size_t slot; int tripIdx; size_t routeIdx; std::string from, to; double currentCost, newCost; std::vector<RouteStep> route; };
         std::vector<Reroute> reroutes;
         std::vector<float> rerouteSpeeds; // the live speeds the searches price edges with
         WorkerPool pool(threads); // declared after what its threads use, so it stops first
-        std::unordered_map<size_t, std::vector<RouteStep>> blockedRoute; // route of a trip waiting for room to start
+        ThreadTeam team(threads); // shares out the driving itself (see traffic_model.hpp)
+        // Trips waiting for room to start: the first step of their route, and
+        // the whole route for the first BLOCKED_ROUTES_KEPT of them (a jammed
+        // day can have hundreds of thousands waiting; the others' routes are
+        // worked out again when they leave, with the same result).
+        struct Blocked { RouteStep first; std::vector<RouteStep> route; };
+        const size_t BLOCKED_ROUTES_KEPT = 20000;
+        std::unordered_map<size_t, Blocked> blockedAt;
 
         double simClock = 0.0;
         size_t spawnCursor = 0;
@@ -1313,7 +1312,7 @@ int main(int argc, char** argv) {
         // iteration.
         RedlightController redlights;
         AutoWeightBoard autoWeights;
-        TrafficModel traffic(rg, vehicles);
+        TrafficModel traffic(rg, vehicles, team);
         // The colour a movement faces. Preemption wins; then density mode's
         // served approach; otherwise the fixed timetable.
         auto lightFor = [&](const JunctionEdge& je, double clock) -> Light {
@@ -1392,12 +1391,11 @@ int main(int argc, char** argv) {
                 if (simMode == SimMode::Realistic) {
                     // Realistic means "the map shows the physical world only",
                     // so every synthetic manifest vehicle comes off the road
-                    // right now. Only the vehicle pool [0, liveVehicleSlotBase)
-                    // is swept: the reserved live-vehicle tail beyond it holds
+                    // right now. The first MAX_LIVE_VEHICLES slots hold
                     // the real GPS-tracked vehicles, which are exactly what this
                     // mode exists to show.
                     long long purged = 0;
-                    for (size_t vi = 0; vi < liveVehicleSlotBase; ++vi) {
+                    for (size_t vi = MAX_LIVE_VEHICLES; vi < vehicles.size(); ++vi) {
                         Vehicle& sv = vehicles[vi];
                         if (!sv.active || sv.externallyTracked) continue;
                         sv = Vehicle{};
@@ -1405,7 +1403,7 @@ int main(int argc, char** argv) {
                         purged++;
                     }
                     activeCount = std::max<long long>(0, activeCount - purged);
-                    spawnRetryQueue.clear(); blockedRoute.clear();
+                    spawnRetryQueue.clear(); blockedAt.clear();
                     std::cerr << "[sim] realistic mode: removed " << purged
                               << " synthetic vehicle(s); map now shows GPS-tracked vehicles only" << "\n";
                 } else {
@@ -1414,7 +1412,7 @@ int main(int argc, char** argv) {
                     // part-consumed trip list that would leave the road nearly
                     // empty for the rest of the run.
                     spawnCursor = 0;
-                    spawnRetryQueue.clear(); blockedRoute.clear();
+                    spawnRetryQueue.clear(); blockedAt.clear();
                     std::cerr << "[sim] simulation mode: respawning from the vehicle manifest" << "\n";
                 }
                 lastSimMode = simMode;
@@ -1440,7 +1438,8 @@ int main(int argc, char** argv) {
                 const TripSpec& t = trips[idx];
                 std::string err;
                 std::vector<RouteStep> route;
-                if (auto cached = blockedRoute.find(idx); cached != blockedRoute.end()) { route = std::move(cached->second); blockedRoute.erase(cached); }
+                auto waiting = blockedAt.find(idx);
+                if (waiting != blockedAt.end()) route = {waiting->second.first};
                 else route = resolveRoute(rg, chg, t.startNodeId, t.endNodeId, err);
                 if (route.empty()) {
                     totalSpawned++;
@@ -1457,9 +1456,22 @@ int main(int argc, char** argv) {
                     if (!route[0].isJunction) lat = traffic.laneCentre(rg.chainEdges[route[0].edgeIndex], l, probe);
                     placed = spawnedOn.count({route[0].isJunction, route[0].edgeIndex}) == 0 && traffic.startIsFree(route, lat, t.width, t.length);
                 }
-                if (!placed || freeSlots.empty()) { blockedRoute[idx] = std::move(route); return false; } // blocked - caller re-queues
+                if (!placed) {
+                    if (waiting == blockedAt.end()) {
+                        Blocked b{route[0], {}};
+                        if (blockedAt.size() < BLOCKED_ROUTES_KEPT) b.route = std::move(route);
+                        blockedAt.emplace(idx, std::move(b));
+                    }
+                    return false; // blocked - caller re-queues
+                }
+                if (waiting != blockedAt.end()) {
+                    route = std::move(waiting->second.route);
+                    if (route.empty()) route = resolveRoute(rg, chg, t.startNodeId, t.endNodeId, err);
+                    blockedAt.erase(waiting);
+                }
                 spawnedOn.insert({route[0].isJunction, route[0].edgeIndex});
                 totalSpawned++;
+                if (freeSlots.empty()) { freeSlots.push_back(vehicles.size()); vehicles.emplace_back(); }
                 Vehicle& v = vehicles[freeSlots.back()];
                 freeSlots.pop_back();
                 v = Vehicle{};
@@ -1527,7 +1539,9 @@ int main(int argc, char** argv) {
                     if (trySpawnIndex(idx)) spawnedThisTick++;
                     else spawnRetryQueue.push_back(idx);
                 }
-                while (!schedule && activeCount < concurrency && spawnCursor < trips.size() && spawnedThisTick < spawnBudgetPerTick) {
+                // Blocked trips don't use up the budget, so the number of tries is
+                // bounded as well: the file may hold a million trips.
+                for (int tries = 0; tries < 2000 && !schedule && activeCount < concurrency && spawnCursor < trips.size() && spawnedThisTick < spawnBudgetPerTick; ++tries) {
                     size_t idx = spawnCursor++;
                     if (trySpawnIndex(idx)) spawnedThisTick++;
                     else spawnRetryQueue.push_back(idx);
@@ -1883,7 +1897,7 @@ int main(int argc, char** argv) {
             // not moved on to the next road or committed to a manoeuvre).
             pool.wait();
             for (auto& rr : reroutes) {
-                Vehicle& v = *rr.v;
+                Vehicle& v = vehicles[rr.slot];
                 if (!v.active || v.tripIdx != rr.tripIdx || v.routeIdx != rr.routeIdx || v.admitted || v.overtaking) continue;
                 if (rr.route.empty()) continue; // keep the existing route rather than strand the vehicle
                 if (rr.newCost >= rr.currentCost * REROUTE_IMPROVEMENT_FACTOR) continue; // not worth the churn
@@ -1900,7 +1914,7 @@ int main(int argc, char** argv) {
                 v.nextRerouteAt = simClock + 30.0;
                 std::string fromNodeId = rg.nodeId[stepToNode(rg, v.route[v.routeIdx])];
                 if (fromNodeId == v.destNodeId) continue;
-                reroutes.push_back({&v, v.tripIdx, v.routeIdx, fromNodeId, v.destNodeId, liveWeightedRemainingCost(rg, v.route, v.routeIdx + 1), 0.0, {}});
+                reroutes.push_back({(size_t)(&v - vehicles.data()), v.tripIdx, v.routeIdx, fromNodeId, v.destNodeId, liveWeightedRemainingCost(rg, v.route, v.routeIdx + 1), 0.0, {}});
             }
             if (!reroutes.empty()) {
                 rerouteSpeeds = rg.chainEdgeLiveSpeed;

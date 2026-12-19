@@ -7,7 +7,8 @@ delivery with a checkpoint after each phase, flow-channel fidelity (not
 per-lane microscopic), real vehicle hitboxes, auto-detected hospitals/fire
 stations/police stations as ambulance/firetruck/police depots (Session 4).
 
-Last updated: 2026-12-19 (session 9 - zone and jurisdiction editing, see "Editing rules";
+Last updated: 2026-12-19 (session 10 - no vehicle limit, trips per day, several test days, touchpad panning;
+before that session 9 - zone and jurisdiction editing, see "Editing rules";
 before that session 8 - the traffic test suite, see below;
 session 7 - the driver and road model;
 before that session 6 - see "Session 4"/"Session 5" notes
@@ -82,6 +83,24 @@ coming.
 [3] https://link.springer.com/article/10.1007/s40534-017-0130-1
 [4] https://publikationen.bibliothek.kit.edu/1000046857/174143981
 [5] https://arxiv.org/pdf/2011.04816
+
+### No vehicle limit, trips per day, several days (session 10)
+- **No cap on vehicles.** The engine's 20,000-vehicle pool is gone; slots grow
+  as needed, and the limits in `serve.py` and the pages went with it. The trip
+  file is read one trip at a time (a million trips: 2.4 s, ~750 MB at most).
+- **Driving on all cores.** `ThreadTeam` (`worker_pool.hpp`) shares out
+  `begin()`, `planJunctions()` and `drive()`. In `drive()` every driver sees the
+  others as they were when the stage began (`Before` in `traffic_model.hpp`), so
+  1, 8 and 16 threads give identical trips and heat. Admitting vehicles into
+  junctions stays on one thread. Against the previous engine (5,000 vehicles,
+  5 simulated minutes, fixed and adaptive): similar speed, overlaps, red
+  entries and arrivals.
+- **Trips per day.** `generate_vehicles.py --trips N` plans exactly N trips by
+  `TRIP_CURVE`; `--max-vehicles` alone works as before.
+- **Several days.** `run_suite.py --days N`, one random, recorded seed per day,
+  `--add-days` to extend or continue a run; `days.py` compares them.
+- **Touchpad.** Two fingers pan the maps and pinching zooms; a mouse wheel still
+  zooms (`wheelPans` in `map-core.js`; Settings > View > Scrolling on the map).
 
 ### Traffic test suite (session 8) - `testsuite/`
 A day of traffic, 05:00-23:00, simulated under fixed timings, fixed +

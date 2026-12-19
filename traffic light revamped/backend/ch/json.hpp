@@ -55,6 +55,48 @@ public:
         return v;
     }
 
+    // A top-level object holding one huge array under `key`: each element goes
+    // to `each` and is dropped again, so a file with a million entries never
+    // sits in memory as a tree. Returns the object without that array.
+    template <class Fn> JsonValue parseStreaming(std::string_view key, Fn&& each) {
+        JsonValue v;
+        v.type = JsonValue::Type::Object;
+        skipWs();
+        if (peek() != '{') fail("expected an object");
+        ++i;
+        skipWs();
+        if (peek() == '}') { ++i; return v; }
+        while (true) {
+            skipWs();
+            if (peek() != '"') fail("expected string key");
+            JsonValue k = parseString();
+            skipWs();
+            if (peek() != ':') fail("expected ':'");
+            ++i;
+            skipWs();
+            if (k.strVal == key && peek() == '[') {
+                ++i;
+                skipWs();
+                if (peek() == ']') ++i;
+                else while (true) {
+                    each(parseValue());
+                    skipWs();
+                    if (peek() == ',') { ++i; continue; }
+                    if (peek() == ']') { ++i; break; }
+                    fail("expected ',' or ']'");
+                }
+            } else {
+                JsonValue val = parseValue();
+                v.objVal.emplace_back(std::move(k.strVal), std::move(val));
+            }
+            skipWs();
+            if (peek() == ',') { ++i; continue; }
+            if (peek() == '}') { ++i; break; }
+            fail("expected ',' or '}'");
+        }
+        return v;
+    }
+
 private:
     const std::string& s;
     size_t n;

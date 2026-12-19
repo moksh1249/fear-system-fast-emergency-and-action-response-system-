@@ -2405,9 +2405,35 @@ canvas.addEventListener("wheel", (e) => {
   e.preventDefault();
   const rect = canvas.getBoundingClientRect();
   const sx = e.clientX - rect.left, sy = e.clientY - rect.top;
-  const factor = Math.pow(1.0015, -e.deltaY * Config.zoomSensitivity);
-  zoomAt(sx, sy, factor);
+  if (!e.ctrlKey && wheelPans(e)) { panByScreen(e); return; }
+  // Pinching on a touchpad arrives as Ctrl+wheel, in much smaller steps than a real wheel.
+  const pinch = e.ctrlKey && !e.deltaMode && Math.abs(e.deltaY) < 50;
+  const px = e.deltaMode ? e.deltaY * 33 : e.deltaY; // Firefox counts a mouse wheel in lines
+  zoomAt(sx, sy, Math.pow(pinch ? 1.01 : 1.0015, -px * Config.zoomSensitivity));
 }, { passive: false });
+
+// Two fingers sliding on a touchpad pan the map; a mouse wheel zooms it. The
+// browser doesn't say which of the two it was, but a wheel turns in whole
+// notches (120 units), straight up or down, while fingers send small steps in
+// any direction. One gesture keeps one meaning: it is decided on its first
+// event, and only a diagonal movement can still turn "wheel" into "fingers".
+let wheelKind = "", wheelAt = -Infinity;
+function wheelPans(e) {
+  if (Config.scrollAction !== "auto") return Config.scrollAction === "pan";
+  const fresh = e.timeStamp - wheelAt > 250;
+  wheelAt = e.timeStamp;
+  if (fresh) wheelKind = e.deltaMode || (!e.deltaX && e.wheelDeltaY && e.wheelDeltaY % 120 === 0) ? "wheel" : "fingers";
+  else if (e.deltaX && e.deltaY) wheelKind = "fingers";
+  return wheelKind === "fingers";
+}
+
+function panByScreen(e) {
+  const k = e.deltaMode ? 33 : 1;
+  const from = screenToWorld(0, 0), to = screenToWorld(e.deltaX * k, e.deltaY * k); // follows the map's rotation
+  State.view.cx += to.x - from.x;
+  State.view.cy += to.y - from.y;
+  markDirty();
+}
 
 $("#zoomInBtn").addEventListener("click", () => zoomAt(cssW() / 2, cssH() / 2, 1.3));
 $("#zoomOutBtn").addEventListener("click", () => zoomAt(cssW() / 2, cssH() / 2, 1 / 1.3));

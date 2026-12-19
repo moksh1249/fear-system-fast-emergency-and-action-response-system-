@@ -21,14 +21,21 @@
 //     with the paths of those crossing or about to; it enters only if the two
 //     would not be in the same place at the same time and there is room to
 //     leave on the far side. How many fit at once follows from the geometry.
+//
+// begin(), planJunctions() and drive() share the vehicles out over several
+// threads. Each driver then decides on what everybody was doing when the stage
+// began (see Before), so the outcome does not depend on who is handled first
+// or on how many threads there are.
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <functional>
 #include <vector>
 
 #include "road_graph.hpp"
 #include "vehicles.hpp"
+#include "worker_pool.hpp"
 
 enum class Light { None, Green, Yellow, Red }; // None = no signal at this junction
 
@@ -39,12 +46,12 @@ public:
     // Colour of the light a movement faces, now or at a later clock time.
     using LightFn = std::function<Light(const JunctionEdge&, double clock)>;
 
-    TrafficModel(const RoadGraph& rg, std::vector<Vehicle>& vehicles)
-        : rg_(rg), vs_(vehicles), onChain_(rg.chainEdges.size()), onJctEdge_(rg.junctionEdges.size()),
+    TrafficModel(const RoadGraph& rg, std::vector<Vehicle>& vehicles, ThreadTeam& team)
+        : rg_(rg), vs_(vehicles), team_(team), onChain_(rg.chainEdges.size()), onJctEdge_(rg.junctionEdges.size()),
           inJct_(rg.junctions.size()), nearJct_(rg.junctions.size()) {}
 
     long long redEntries = 0; // must stay 0: somebody drove into a junction on red
-    long long laneChanges = 0, overtakes = 0, oncomingOvertakes = 0;
+    std::atomic<long long> laneChanges{0}, overtakes{0}, oncomingOvertakes{0};
 
     // -- stage 1 ------------------------------------------------------------
     void begin() {
@@ -52,19 +59,20 @@ public:
         for (int e : usedJctEdge_) onJctEdge_[e].clear();
         for (int j : usedJct_) inJct_[j].clear();
         usedChain_.clear(); usedJctEdge_.clear(); usedJct_.clear();
-        for (size_t i = 0; i < vs_.size(); ++i) {
+        active_.clear();
+        for (size_t i = 0; i < vs_.size(); ++i) if (vs_[i].active) active_.push_back((int)i);
+        team_.run(active_.size(), [&](size_t k) { place(vs_[active_[k]]); });
+        for (int i : active_) {
             Vehicle& v = vs_[i];
-            if (!v.active) continue;
-            place(v);
             const RouteStep& s = v.route[v.routeIdx];
             auto& list = s.isJunction ? onJctEdge_[s.edgeIndex] : onChain_[s.edgeIndex];
             if (list.empty()) (s.isJunction ? usedJctEdge_ : usedChain_).push_back(s.edgeIndex);
-            list.push_back((int)i);
+            list.push_back(i);
             for (auto& c : v.cross) {
                 if (!c.valid) continue;
                 if (c.prog - v.length >= c.path.len) { c.valid = false; continue; } // tail has left too
                 if (inJct_[c.junction].empty()) usedJct_.push_back(c.junction);
-                inJct_[c.junction].push_back((int)i);
+                inJct_[c.junction].push_back(i);
             }
         }
     }
@@ -73,39 +81,15 @@ public:
     void planJunctions(double now, const LightFn& light) {
         for (int j : usedNear_) nearJct_[j].clear();
         usedNear_.clear();
-        for (size_t i = 0; i < vs_.size(); ++i) {
-            Vehicle& v = vs_[i];
-            if (!v.active) continue;
-            size_t before = v.nextJ;
-            if (before && v.routeIdx == before && v.nextJ == before && !v.externallyTracked && v.cross[1].junction != v.cross[0].junction) {
-                const JunctionEdge& je = rg_.junctionEdges[v.route[before].edgeIndex]; // just drove in: on which light?
-                if (light(je, now) == Light::Red && light(je, now - 0.15) == Light::Red) redEntries++;
-            }
-            v.nextJ = 0; v.nodeDist = v.stopDist = 1e9; v.redAhead = false; v.junctionSpeed = 1e9;
-            double dist = v.route[v.routeIdx].length - v.distAlongEdge;
-            for (size_t k = v.routeIdx + 1; k < v.route.size() && dist < LOOK_AHEAD_M; ++k) {
-                if (v.route[k].isJunction) { v.nextJ = k; v.nodeDist = dist; break; }
-                dist += v.route[k].length;
-            }
-            if (v.nextJ != before) { v.admitted = false; v.arrivalAtStopLineTime = -1; }
-            if (!v.nextJ) continue;
-            const JunctionEdge& je = rg_.junctionEdges[v.route[v.nextJ].edgeIndex];
-            v.stopDist = v.nodeDist - rg_.stopSetbackM[je.from];
-            Light c = lightFor(v, je, now, light);
-            v.redAhead = c == Light::Red || c == Light::Yellow;
-            if (v.nodeDist < PLAN_M) {
-                if (!v.admitted) v.planOut = chooseExit(v, je);
-                double latIn = v.route[v.routeIdx].isJunction ? 0.0 : v.lat;
-                v.plan = buildPath(rg_, je, latIn, v.planOut);
-            }
-            double ag = eagerness(v), turn = std::max(0.15, std::fabs(je.turnRad));
-            double radius = (v.nodeDist < PLAN_M ? v.plan.len : std::max(4.0, je.lengthM)) / turn;
-            v.junctionSpeed = std::max(2.2, std::min(rg_.junctions[je.junctionIdx].approachSpeedMps * v.driver.speedFactor,
-                                                     std::sqrt((2.2 + 1.6 * ag) * radius)));
-            if (v.nodeDist < NEAR_M) {
-                if (nearJct_[je.junctionIdx].empty()) usedNear_.push_back(je.junctionIdx);
-                nearJct_[je.junctionIdx].push_back((int)i);
-            }
+        ranRed_.assign(active_.size(), 0);
+        team_.run(active_.size(), [&](size_t n) { ranRed_[n] = planJunction(vs_[active_[n]], now, light); });
+        for (size_t n = 0; n < active_.size(); ++n) {
+            const Vehicle& v = vs_[active_[n]];
+            redEntries += ranRed_[n];
+            if (!v.nextJ || v.nodeDist >= NEAR_M) continue;
+            int j = rg_.junctionEdges[v.route[v.nextJ].edgeIndex].junctionIdx;
+            if (nearJct_[j].empty()) usedNear_.push_back(j);
+            nearJct_[j].push_back(active_[n]);
         }
     }
 
@@ -170,15 +154,18 @@ public:
 
     // -- stage 4 ------------------------------------------------------------
     void drive(double now, double dt) {
-        for (size_t i = 0; i < vs_.size(); ++i) {
+        before_.resize(vs_.size());
+        for (int i : active_) { const Vehicle& v = vs_[i]; before_[i] = {v.lat, v.latTarget, v.blinker, v.overtaking, v.headOn}; }
+        team_.run(active_.size(), [&](size_t k) {
+            int i = active_[k];
             Vehicle& v = vs_[i];
-            if (!v.active || v.externallyTracked) continue;
-            perceive((int)i);
+            if (v.externallyTracked) return;
+            perceive(i);
             bool onRoad = !v.route[v.routeIdx].isJunction;
-            if (onRoad) steer((int)i, now);
-            v.accel = accelerate((int)i, now);
+            if (onRoad) steer(i, now);
+            v.accel = accelerate(i, now);
             if (onRoad) moveSideways(v, dt);
-        }
+        });
     }
 
     // Moves one vehicle. Returns true once it reaches the end of its route.
@@ -301,6 +288,14 @@ private:
 
     const RoadGraph& rg_;
     std::vector<Vehicle>& vs_;
+    ThreadTeam& team_;
+    std::vector<int> active_;   // slots with a vehicle on the road, refreshed by begin()
+    std::vector<char> ranRed_;
+    // What drive() changes about a vehicle that other drivers can see, as it
+    // was when the stage began. Anything read about ANOTHER vehicle during
+    // drive() that is listed here must come from before_.
+    struct Before { double lat, latTarget; int blinker; bool overtaking, headOn; };
+    std::vector<Before> before_;
     std::vector<std::vector<int>> onChain_, onJctEdge_, inJct_, nearJct_;
     std::vector<int> usedChain_, usedJctEdge_, usedJct_, usedNear_;
 
@@ -314,7 +309,7 @@ private:
         bool sameRoad;       // lat is comparable with my own candidate positions
         bool oncoming;
     };
-    std::vector<Seen> seen_;
+    inline static thread_local std::vector<Seen> seen_; // one per thread, refilled for every driver
 
     // A vehicle already inside a junction has passed its light.
     static Light lightFor(const Vehicle& v, const JunctionEdge& je, double now, const LightFn& light) {
@@ -322,7 +317,7 @@ private:
     }
     // How far a wedged driver has given up on normal clearance, 0..1. Grows
     // from 8 s to a minute: inching past is what ends a standoff on the road.
-    static double squeeze(const Vehicle& v) { return std::max(0.0, std::min(1.0, (v.wedged - 6.0) / (v.headOn ? 20.0 : 50.0))); }
+    static double squeeze(const Vehicle& v, bool headOn) { return std::max(0.0, std::min(1.0, (v.wedged - 6.0) / (headOn ? 20.0 : 50.0))); }
     static double eagerness(const Vehicle& v) { // aggressiveness as it is right now
         double a = v.driver.aggressiveness + 0.45 * v.frustration * (1.0 - v.driver.calmness);
         if (v.emergency) a = std::max(a, 0.85);
@@ -372,6 +367,38 @@ private:
         return true;
     }
 
+    // One driver's next junction. True if they just drove into one on red.
+    bool planJunction(Vehicle& v, double now, const LightFn& light) const {
+        bool ranRed = false;
+        size_t before = v.nextJ;
+        if (before && v.routeIdx == before && v.nextJ == before && !v.externallyTracked && v.cross[1].junction != v.cross[0].junction) {
+            const JunctionEdge& je = rg_.junctionEdges[v.route[before].edgeIndex]; // just drove in: on which light?
+            if (light(je, now) == Light::Red && light(je, now - 0.15) == Light::Red) ranRed = true;
+        }
+        v.nextJ = 0; v.nodeDist = v.stopDist = 1e9; v.redAhead = false; v.junctionSpeed = 1e9;
+        double dist = v.route[v.routeIdx].length - v.distAlongEdge;
+        for (size_t k = v.routeIdx + 1; k < v.route.size() && dist < LOOK_AHEAD_M; ++k) {
+            if (v.route[k].isJunction) { v.nextJ = k; v.nodeDist = dist; break; }
+            dist += v.route[k].length;
+        }
+        if (v.nextJ != before) { v.admitted = false; v.arrivalAtStopLineTime = -1; }
+        if (!v.nextJ) return ranRed;
+        const JunctionEdge& je = rg_.junctionEdges[v.route[v.nextJ].edgeIndex];
+        v.stopDist = v.nodeDist - rg_.stopSetbackM[je.from];
+        Light c = lightFor(v, je, now, light);
+        v.redAhead = c == Light::Red || c == Light::Yellow;
+        if (v.nodeDist < PLAN_M) {
+            if (!v.admitted) v.planOut = chooseExit(v, je);
+            double latIn = v.route[v.routeIdx].isJunction ? 0.0 : v.lat;
+            v.plan = buildPath(rg_, je, latIn, v.planOut);
+        }
+        double ag = eagerness(v), turn = std::max(0.15, std::fabs(je.turnRad));
+        double radius = (v.nodeDist < PLAN_M ? v.plan.len : std::max(4.0, je.lengthM)) / turn;
+        v.junctionSpeed = std::max(2.2, std::min(rg_.junctions[je.junctionIdx].approachSpeedMps * v.driver.speedFactor,
+                                                 std::sqrt((2.2 + 1.6 * ag) * radius)));
+        return ranRed;
+    }
+
     // ---- perception --------------------------------------------------------
 
     // Ahead, the driver takes in what falls inside their visual cone and
@@ -409,7 +436,7 @@ private:
                 for (int o : onChain_[s.edgeIndex]) {
                     if (o == vi) continue;
                     const Vehicle& w = vs_[o];
-                    double front = base + w.distAlongEdge, side = w.lat - myLat;
+                    double front = base + w.distAlongEdge, side = before_[o].lat - myLat;
                     if (!visible(front, front - w.length, side)) continue;
                     seen_.push_back({o, front, front - w.length, v.lat + side, w.speed, sameRoad, false});
                 }
@@ -419,7 +446,7 @@ private:
                         const Vehicle& w = vs_[o];
                         double front = base + s.length - w.distAlongEdge; // their front bumper
                         if (front < -v.length || front > range * 2) continue;
-                        double lat = -(rg_.chainEdges[e.reverse].carriagewayCenterOffsetM + w.lat) - e.carriagewayCenterOffsetM;
+                        double lat = -(rg_.chainEdges[e.reverse].carriagewayCenterOffsetM + before_[o].lat) - e.carriagewayCenterOffsetM;
                         seen_.push_back({o, front, front, lat, w.speed, true, true});
                     }
                 }
@@ -434,7 +461,7 @@ private:
             for (int o : onChain_[e]) {
                 const Vehicle& w = vs_[o];
                 double front = back + w.distAlongEdge;
-                if (front > -60) seen_.push_back({o, front, front - w.length, w.lat, w.speed, true, false});
+                if (front > -60) seen_.push_back({o, front, front - w.length, before_[o].lat, w.speed, true, false});
             }
         }
     }
@@ -456,7 +483,7 @@ private:
 
         if (v.overtaking && keepOvertaking(vi, e)) return;
         // Somebody overtaking is on my side of the road: hug the kerb.
-        for (auto& s : seen_) if (s.oncoming && s.front > 0 && s.front < 35 && vs_[s.vi].overtaking) { v.latTarget = latMax + 0.2; return; }
+        for (auto& s : seen_) if (s.oncoming && s.front > 0 && s.front < 35 && before_[s.vi].overtaking) { v.latTarget = latMax + 0.2; return; }
 
         // A responding emergency vehicle coming up behind: pull over to the left.
         if (!v.emergency) for (auto& s : seen_) {
@@ -568,7 +595,7 @@ private:
         for (auto& s : seen_) {
             if (!s.sameRoad || s.oncoming) continue;
             if (s.front <= 0) { // somebody is already coming past me
-                if (vs_[s.vi].overtaking && s.front > -30) return;
+                if (before_[s.vi].overtaking && s.front > -30) return;
                 continue;
             }
             if (sideGap(v, s, v.lat) < 0.1) lane.push_back(&s);
@@ -578,7 +605,7 @@ private:
         const Seen& lead = *lane[0];
         double passSpeed = std::min(v.maxSpeedMps, limit * (1.05 + 0.15 * g));
         double gain = passSpeed - lead.speed;
-        if (lead.rear > 8 + 1.5 * v.speed || gain < 2.0 + 4.0 * (1 - g) || vs_[lead.vi].overtaking) return;
+        if (lead.rear > 8 + 1.5 * v.speed || gain < 2.0 + 4.0 * (1 - g) || before_[lead.vi].overtaking) return;
         // Find a gap to come back into: past one vehicle, at most three.
         double slot = v.length + 3 + 3 * (1 - g), past = -1;
         double lat = v.lat;
@@ -675,10 +702,11 @@ private:
 
         for (auto& s : seen_) {
             const Vehicle& o = vs_[s.vi];
+            const Before& was = before_[s.vi];
             other = s.vi;
             double side = sideGap(v, s, v.lat);
             if (s.oncoming) {
-                if (side < -0.1 - 2.5 * std::max(squeeze(v), squeeze(o)) && s.front > 0 && (v.overtaking || o.overtaking || side < -0.6)) {
+                if (side < -0.1 - 2.5 * std::max(squeeze(v, v.headOn), squeeze(o, was.headOn)) && s.front > 0 && (v.overtaking || was.overtaking || side < -0.6)) {
                     if (s.front < 8) v.headOn = true;
                     obey(followAccel(m, v.speed, s.front - 1.0, -s.speed), Act::Following);
                 }
@@ -697,9 +725,9 @@ private:
             }
             if (side < 0.6 && s.rear < 2 + v.speed)                                       // squeezing past: not at full speed
                 want = std::min(want, std::max(s.speed, 0.0) + 2.0 + (8.0 + 8.0 * g) * side);
-            if (o.overtaking && s.front > 0 && s.front < o.length + 8 && o.speed < 6 && !(v.admitted && v.nodeDist < 8))         // caught out beside me: leave a gap
+            if (was.overtaking && s.front > 0 && s.front < o.length + 8 && o.speed < 6 && !(v.admitted && v.nodeDist < 8))         // caught out beside me: leave a gap
                 obey(std::max(-2.0, followAccel(m, v.speed, s.rear, s.speed)), Act::Following);
-            if (o.blinker && s.rear > 0 && s.rear < 30 && v.driver.calmness > 0.4 && std::fabs(o.latTarget - v.lat) < (v.width + o.width) / 2)
+            if (was.blinker && s.rear > 0 && s.rear < 30 && v.driver.calmness > 0.4 && std::fabs(was.latTarget - v.lat) < (v.width + o.width) / 2)
                 obey(std::max(-1.5, followAccel(m, v.speed, s.rear, s.speed)), Act::Following); // let them in
         }
         if (v.overtaking) { // wants to come back but cannot yet, and time is running out: drop back
@@ -747,16 +775,17 @@ private:
     }
     bool blocks(int vi, int other, int junction) const { // is `other`'s body across vi's remaining path?
         for (auto& c : vs_[vi].cross)
-            if (c.valid && c.junction == junction) return bodyOnPath(vs_[vi], c.path, c.prog, vs_[other]) < 12;
+            if (c.valid && c.junction == junction) return bodyOnPath(vs_[vi], before_[vi].headOn, c.path, c.prog, vs_[other]) < 12;
         return false;
     }
     // Free distance along my path before another vehicle's body, 1e9 if clear.
     // Only counts what is ahead of me: somebody whose front is behind mine on
     // a shared stretch is following me, not blocking me.
-    double bodyOnPath(const Vehicle& v, const JPath& path, double prog, const Vehicle& w) const {
+    double bodyOnPath(const Vehicle& v, const JPath& path, double prog, const Vehicle& w) const { return bodyOnPath(v, v.headOn, path, prog, w); }
+    double bodyOnPath(const Vehicle& v, bool headOn, const JPath& path, double prog, const Vehicle& w) const {
         // Stuck against somebody standing still, drivers inch past with less
         // and less clearance instead of waiting for ever.
-        double reach = (v.width + w.width) / 2 * (1.0 - (w.speed < 1.0 ? squeeze(v) : 0.0)), best = 1e9;
+        double reach = (v.width + w.width) / 2 * (1.0 - (w.speed < 1.0 ? squeeze(v, headOn) : 0.0)), best = 1e9;
         for (int q = 0; q <= 4; ++q) {
             double px = w.fx + (w.rx - w.fx) * q / 4.0, py = w.fy + (w.ry - w.fy) * q / 4.0;
             for (int i = 0; i < JPath::N; ++i) {

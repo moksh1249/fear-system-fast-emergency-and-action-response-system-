@@ -98,7 +98,7 @@
 
         <div class="sim-control-block">
           <label class="sim-control-label" for="liveSimConcurrencyInput">Target concurrent vehicles</label>
-          <input type="number" id="liveSimConcurrencyInput" class="sim-number-input" min="1" max="10000" step="1" value="500">
+          <input type="number" id="liveSimConcurrencyInput" class="sim-number-input" min="1" step="1" value="500">
         </div>
         <div class="sim-control-block">
           <label class="sim-control-label" for="liveSimSpeedInput">Playback speed (&times; real time)</label>
@@ -200,7 +200,7 @@
     <main id="workspace">
       <canvas id="mapCanvas"></canvas>
 
-      <div id="hint">Read-only viewer: drag to pan, scroll to zoom, click a feature to inspect it.</div>
+      <div id="hint">Read-only viewer: drag or slide two fingers to pan, scroll or pinch to zoom, click a feature to inspect it.</div>
 
       <div id="placeBanner" class="place-banner" hidden>
         <span id="placeBannerLevel" class="place-banner-level"></span>

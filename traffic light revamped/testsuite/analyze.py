@@ -9,18 +9,18 @@ Definitions used throughout (also shown on the dashboard):
                      roads at the speed limit
   congestion time    time spent slower than 10 km/h: queues, jams and red lights
   red-light wait     time stopped in front of a red or yellow light
-  wait to leave      a trip due while the road already holds the maximum
-                     number of vehicles waits before it can start
+  wait to leave      a trip waits before it can start while its own road has
+                     no room, or the limit on vehicles at once is reached
   hours lost         delay of arrived trips + congestion time of trips still
                      driving at the end + all waiting to leave, in vehicle-hours
   response time      emergency call to the vehicle reaching the incident
 """
 
 import csv
+import gzip
 import json
 import math
 import os
-import struct
 import sys
 from array import array
 from collections import Counter, defaultdict
@@ -32,7 +32,7 @@ DEFINITIONS = {
     "Delay": "Trip time minus the time the same route takes on empty roads at the speed limit, with no lights.",
     "Congestion time": "Time spent slower than 10 km/h: queues, jams and red lights.",
     "Red-light wait": "Time stopped in front of a red or yellow light.",
-    "Wait to leave": "A trip due while the road already holds the peak number of vehicles waits before it can start.",
+    "Wait to leave": "A trip waits before it can start while its own road has no room, or the limit on vehicles at once is reached.",
     "Vehicle-hours lost": "Delay of arrived trips, plus congestion time of trips still driving at the end, plus all waiting to leave.",
     "Response time": "From the emergency call to the vehicle reaching the incident.",
     "Junction queue": "Vehicle-seconds spent crawling within 120 m of a junction, waiting to cross it.",
@@ -58,13 +58,17 @@ def mean(values):
 
 
 def r1(x):
-    return None if x is None else round(x, 1)
+    return None if x is None else round(x, 3)  # the pages round further; averages over days need the rest
 
 
 def read_trips(path):
     out = []
-    with open(path, encoding="utf-8", newline="") as f:
+    word = {}  # one copy of each repeated word: a day can hold millions of rows
+    opened = open(path, encoding="utf-8", newline="") if os.path.exists(path) else gzip.open(path + ".gz", "rt", encoding="utf-8", newline="")
+    with opened as f:
         for row in csv.DictReader(f):
+            for k in ("type", "purpose", "status"):
+                row[k] = word.setdefault(row[k], row[k])
             out.append({
                 "id": int(row["id"]), "type": row["type"], "purpose": row["purpose"],
                 "due": float(row["dueSec"]), "depart": float(row["departSec"]), "arrive": float(row["arriveSec"]),
@@ -116,9 +120,13 @@ def load_heat(mode_dir):
 
 
 class MapNames:
-    """Road names and where every road is, from the run's copy of the map."""
+    """Road names and where every road is, from the run's copy of the map (one
+    folder up for a day of a several-day run)."""
 
-    def __init__(self, map_path):
+    def __init__(self, run_dir):
+        map_path = os.path.join(run_dir, "map_data.json")
+        if not os.path.exists(map_path):
+            map_path = os.path.join(os.path.dirname(os.path.abspath(run_dir)), "map_data.json")
         with open(map_path, encoding="utf-8") as f:
             m = json.load(f)
         self.nodes = m["nodes"]
@@ -268,7 +276,7 @@ def summarize_mode(all_trips, series, summary, sim_seconds):
         "avgWaitToLeaveMin": r1(mean([max(0.0, w) for w in wait_leave]) / 60) if wait_leave else None,
         "avgSpeedKmh": r1(sum(t["dist"] for t in done) / max(1, sum(travel)) * 3.6),
         "vehicleKm": round(km),
-        "hoursLost": round(hours_lost),
+        "hoursLost": round(hours_lost, 1),
         "peakOnRoad": max(series["onRoad"]) if series["onRoad"] else 0,
         "peakWaitingToLeave": max(series["waitingToLeave"]) if series["waitingToLeave"] else 0,
         "byVehicleType": group(lambda t: t["type"]),
@@ -301,8 +309,8 @@ def get(d, path):
     return d
 
 
-def analyze(run_dir, modes, labels, settings, demand, started, finished, wall_sec, failed=()):
-    names = MapNames(os.path.join(run_dir, "map_data.json"))
+def analyze(run_dir, modes, labels, settings, demand, started, finished, wall_sec, failed=(), day=None):
+    names = MapNames(run_dir)
     sim_seconds = settings["simulatedHours"] * 3600
     per_mode, done_ids = {}, {}
     for m in modes:
@@ -330,7 +338,7 @@ def analyze(run_dir, modes, labels, settings, demand, started, finished, wall_se
             best[path] = {"label": label, "unit": unit, "better": better, "best": pick, "values": vals}
 
     return {
-        "testRun": {"id": os.path.basename(os.path.normpath(run_dir)),
+        "testRun": {"id": os.path.basename(os.path.normpath(run_dir)), "day": day,
                     "startedAt": started.isoformat(timespec="seconds"), "finishedAt": finished.isoformat(timespec="seconds"),
                     "wallMinutes": round(wall_sec / 60, 1), "failedModes": list(failed)},
         "settings": settings,
@@ -356,7 +364,7 @@ def main():
     labels = {m: old["modes"][m]["label"] for m in modes}
     res = analyze(run_dir, modes, labels, old["settings"], old["demand"],
                   datetime.fromisoformat(old["testRun"]["startedAt"]), datetime.fromisoformat(old["testRun"]["finishedAt"]),
-                  old["testRun"]["wallMinutes"] * 60, old["testRun"]["failedModes"])
+                  old["testRun"]["wallMinutes"] * 60, old["testRun"]["failedModes"], old["testRun"].get("day"))
     with open(os.path.join(run_dir, "results.json"), "w", encoding="utf-8") as f:
         json.dump(res, f, indent=1)
     print(dashboard.write(run_dir, res))

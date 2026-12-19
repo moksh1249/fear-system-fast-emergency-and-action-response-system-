@@ -271,7 +271,7 @@ FEAR System/
     - `flutter build web --release --base-href /command/` in `apps/fear_gov`.
 - **Signing:** release APKs are signed with this computer's debug key (`%USERPROFILE%\.android\debug.keystore`). An APK built on another computer won't install over one built here, so keep that file if the build moves. A real release key is needed before publishing to the Play Store.
 - **The C++ engine** is rebuilt automatically when its source is newer than the `.exe`. That needs `g++` from MSYS2 UCRT64 on `PATH`. The `.exe` files in the folder are prebuilt and static, so a normal server computer doesn't need `g++`.
-- **Traffic test suite:** simulates 05:00 to 23:00 under all three signal modes and compares them in a dashboard and a heatmap. Run it from the simulation page (sidebar, **Traffic Test Suite**: settings, progress and every past run's results) or with `traffic light revamped/testsuite/Run traffic test.bat`. See `traffic light revamped/testsuite/README.md`.
+- **Traffic test suite:** simulates one or more days, 05:00 to 23:00, under all three signal modes and compares them in a dashboard and a heatmap. Run it from the simulation page (sidebar, **Traffic Test Suite**: settings, progress and every past run's results) or with `traffic light revamped/testsuite/Run traffic test.bat`. See `traffic light revamped/testsuite/README.md`.
 - **More documentation:**
   - `apps/README.md` covers features, roles and permissions, the AI dispatch agent, the voice responder, signals and phones in detail;
   - `traffic light revamped/IMPLEMENTATION_STATUS.md`;

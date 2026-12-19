@@ -12,7 +12,8 @@ Views:
                    better (blue) or worse (red)
 
 All maps share one colour scale per view, so the same colour means the same
-amount in every mode. Drag to pan, scroll to zoom (the maps move together),
+amount in every mode. Drag or use two fingers on a touchpad to pan, scroll or
+pinch to zoom (the maps move together),
 hover a road or junction to read its values in every mode. The lists under
 the maps are the worst places at the chosen time.
 """
@@ -224,6 +225,16 @@ play.addEventListener("click", () => {
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", draw);
 addEventListener("resize", draw);
 const tip = document.getElementById("tip");
+// A wheel turns in whole notches, straight up or down; two fingers on a
+// touchpad send small steps in any direction. Same test as the map's
+// (front-end/map-core.js).
+let wheelKind = "", wheelAt = -1e9;
+function twoFingers(e) {
+  const fresh = e.timeStamp - wheelAt > 250; wheelAt = e.timeStamp;
+  if (fresh) wheelKind = e.deltaMode || (!e.deltaX && e.wheelDeltaY && e.wheelDeltaY % 120 === 0) ? "wheel" : "fingers";
+  else if (e.deltaX && e.deltaY) wheelKind = "fingers";
+  return wheelKind === "fingers";
+}
 cards.forEach(c => {
   let drag = null;
   c.cv.addEventListener("pointerdown", e => { drag = { x: e.clientX, y: e.clientY }; c.cv.setPointerCapture(e.pointerId); c.cv.classList.add("dragging"); });
@@ -237,8 +248,10 @@ cards.forEach(c => {
   c.cv.addEventListener("pointerleave", () => tip.classList.add("hidden"));
   c.cv.addEventListener("wheel", e => {
     e.preventDefault(); const rect = c.cv.getBoundingClientRect(), k = cam.span / rect.width;
+    const pinch = e.ctrlKey && Math.abs(e.deltaY) < 50;
+    if (!e.ctrlKey && twoFingers(e)) { cam.cx += e.deltaX * k; cam.cy -= e.deltaY * k; draw(); return; }
     const wx = cam.cx + (e.clientX - rect.left - rect.width / 2) * k, wy = cam.cy - (e.clientY - rect.top - rect.height / 2) * k;
-    const f = Math.exp(e.deltaY * 0.0015); cam.span = Math.max(150, Math.min(cam.span * f, 4 * Math.max(bbox[2] - bbox[0], bbox[3] - bbox[1])));
+    const f = Math.exp(e.deltaY * (pinch ? 0.01 : 0.0015)); cam.span = Math.max(150, Math.min(cam.span * f, 4 * Math.max(bbox[2] - bbox[0], bbox[3] - bbox[1])));
     const k2 = cam.span / rect.width; cam.cx = wx - (e.clientX - rect.left - rect.width / 2) * k2; cam.cy = wy + (e.clientY - rect.top - rect.height / 2) * k2; draw();
   }, { passive: false });
 });
@@ -266,7 +279,7 @@ function hover(e, x, y, tol) {
   tip.style.left = (px + tip.offsetWidth > innerWidth - 8 ? e.clientX - tip.offsetWidth - 14 : px) + "px";
   tip.style.top = (py + tip.offsetHeight > innerHeight - 8 ? e.clientY - tip.offsetHeight - 14 : py) + "px";
 }
-document.getElementById("sub").textContent = `Test run ${D.run}. ${D.modes.length} signal modes on the same day of traffic. Each road shows the average over 15 minutes; drag the slider or press Play to watch the day. Drag to pan and scroll to zoom: the maps move together. Hover a road for its values in every mode.`;
+document.getElementById("sub").textContent = `Test run ${D.run}. ${D.modes.length} signal modes on the same day of traffic. Each road shows the average over 15 minutes; drag the slider or press Play to watch the day. Drag, or slide two fingers on a touchpad, to pan; scroll or pinch to zoom. The maps move together. Hover a road for its values in every mode.`;
 draw();
 </script>
 </body>
@@ -274,15 +287,15 @@ draw();
 """
 
 
-def write(run_dir, modes=None):
+def write(run_dir, modes=None, labels=None):
     results_path = os.path.join(run_dir, "results.json")
-    labels = {}
-    if os.path.exists(results_path):
+    labels = labels or {}
+    if not labels and os.path.exists(results_path):
         with open(results_path, encoding="utf-8") as f:
             labels = {m: v["label"] for m, v in json.load(f)["modes"].items()}
     if modes is None:
         modes = [m for m in ("default", "emergency", "density") if os.path.exists(os.path.join(run_dir, m, "heat.bin"))]
-    names = MapNames(os.path.join(run_dir, "map_data.json"))
+    names = MapNames(run_dir)
     loaded = [(m, *load_heat(os.path.join(run_dir, m))) for m in modes]
     if not loaded:
         raise SystemExit("no engine reports (heat.bin) in " + run_dir)
@@ -324,7 +337,7 @@ def write(run_dir, modes=None):
         data_modes.append({"key": m, "label": labels.get(m, m), "way": pack(w2), "jct": pack(jct)})
 
     data = {
-        "run": os.path.basename(os.path.normpath(run_dir)),
+        "run": "/".join(os.path.normpath(os.path.abspath(run_dir)).split(os.sep)[-2 if os.path.basename(os.path.normpath(run_dir)).startswith("day-") else -1:]),
         "dayStartSec": 5 * 3600, "bins": bins, "binSec": summary["binSec"],
         "bbox": [min(xs), min(ys), max(xs), max(ys)] if xs else [0, 0, 1, 1],
         "ways": ways,

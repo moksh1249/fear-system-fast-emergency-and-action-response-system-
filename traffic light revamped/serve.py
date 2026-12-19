@@ -173,7 +173,8 @@ def start_sim_engine(opts):
         return {"ok": False, "error": "sim_engine.exe not available (g++ missing or build failed - check server console)"}
 
     port = int(opts.get("port") or SIM_DEFAULT_PORT)
-    argv = [SIM_EXE, MAP_DATA_PATH, CH_BIN_PATH, vehicles_path, "--port", str(port)]
+    argv = [SIM_EXE, MAP_DATA_PATH, CH_BIN_PATH, vehicles_path, "--port", str(port),
+            "--threads", str(max(2, (os.cpu_count() or 4) - 2))]  # leave some for the browser
     if opts.get("concurrency"):
         argv += ["--concurrency", str(int(opts["concurrency"]))]
     if opts.get("simSeconds"):
@@ -219,8 +220,8 @@ def stop_sim_engine():
 
 
 # ============================================================
-# TRAFFIC TEST SUITE - testsuite/run_suite.py simulates a day under all three
-# signal modes. The viewer's "Test suite" panel starts a run here, follows it
+# TRAFFIC TEST SUITE - testsuite/run_suite.py simulates one or more days under
+# all three signal modes. The viewer's "Test suite" panel starts a run here, follows it
 # through the run's status.json, and opens its dashboard/heatmap, which this
 # server serves read-only under /testsuite-results/<run>/. A run is its own
 # process: it keeps going if this server stops, and the panel picks it up
@@ -232,7 +233,8 @@ TESTSUITE_SCRIPT = os.path.join(TESTSUITE_DIR, "run_suite.py")
 TESTSUITE_LOG_NAME = "run.log"
 TESTSUITE_MODES = ("default", "emergency", "density")
 _testsuite_lock = threading.Lock()
-TESTSUITE_PROC = None   # (subprocess.Popen, run id) | None
+TESTSUITE_PROC = None   # (subprocess.Popen, run id, start time) | None
+TESTSUITE_VERSION = 2   # run_suite.py's SUITE_VERSION: days can be added to runs made with it
 
 
 def _read_json(path):
@@ -267,17 +269,22 @@ def testsuite_run_info(run_id, check_alive=True):
             "hasDashboard": os.path.exists(os.path.join(run_dir, "dashboard.html")),
             "hasHeatmap": os.path.exists(os.path.join(run_dir, "heatmap.html")),
             "error": status.get("error")}
+    several = (results or {}).get("kind") == "days"
     if results:
-        info["phase"] = "done"
+        # A run of several days has results from its first finished day on.
+        if not several:
+            info["phase"] = "done"
+        info["days"] = [{"day": d["day"], "seed": d["seed"]} for d in results["days"]] if several else []
+        info["canExtend"] = info["settings"].get("suiteVersion") == TESTSUITE_VERSION
         info["summary"] = {m: {"label": v.get("label"), "avgTripMin": v.get("avgTripMin"),
                                "avgResponseMin": (v.get("emergency") or {}).get("avgResponseMin")}
                            for m, v in (results.get("modes") or {}).items()}
-    elif info["phase"] not in ("done", "failed", "stopped") and check_alive:
+    if info["phase"] not in ("done", "failed", "stopped") and check_alive:
         # Still running, unless its process is gone.
         if not _pid_alive(status.get("pid")):
             info["phase"] = "stopped"
     if info["phase"] not in ("done", "failed", "stopped", "unknown"):
-        info["progress"] = {k: status.get(k) for k in ("modes", "etaSec", "elapsedSec", "planned", "updatedAt")}
+        info["progress"] = {k: status.get(k) for k in ("modes", "etaSec", "elapsedSec", "planned", "updatedAt", "day", "daysDone", "seed")}
     return info
 
 
@@ -305,8 +312,9 @@ def testsuite_active():
     with _testsuite_lock:
         if TESTSUITE_PROC and TESTSUITE_PROC[0].poll() is None:
             info = testsuite_run_info(TESTSUITE_PROC[1], check_alive=False)
-            if info["phase"] in ("unknown", "stopped"):  # it has not written its status yet
+            if not testsuite_status_is_current():  # it has not written its status yet
                 info["phase"] = "starting"
+                info.pop("progress", None)
             return info
     for run in testsuite_list():
         if run["phase"] not in ("done", "failed", "stopped", "unknown"):
@@ -316,6 +324,16 @@ def testsuite_active():
     return None
 
 
+def testsuite_status_is_current():
+    """Whether status.json is from the process started here, not from before
+    (a run that days are being added to already has one)."""
+    _, run_id, started = TESTSUITE_PROC
+    try:
+        return os.path.getmtime(os.path.join(TESTSUITE_RESULTS_DIR, run_id, "status.json")) >= started - 1
+    except OSError:
+        return False
+
+
 def testsuite_last_failure():
     """The run started from here, if it ended in an error before it could
     record one in its own folder (a bad setting, say): its id and log."""
@@ -323,19 +341,21 @@ def testsuite_last_failure():
         if not TESTSUITE_PROC or TESTSUITE_PROC[0].poll() in (None, 0):
             return None
         run_id = TESTSUITE_PROC[1]
-    if os.path.exists(os.path.join(TESTSUITE_RESULTS_DIR, run_id, "status.json")):
+        current = testsuite_status_is_current()
+    if current:
         return None  # the run's own status says what happened
     return {"id": run_id, "log": testsuite_log_tail(run_id)}
 
 
 def testsuite_start(opts):
-    global TESTSUITE_PROC
     if testsuite_active():
         return {"ok": False, "error": "a test run is already in progress - wait for it or stop it first"}
     try:
-        max_vehicles = int(opts.get("maxVehicles", 5000))
+        trips = int(opts["tripsPerDay"]) if opts.get("tripsPerDay") else None
+        max_vehicles = int(opts["maxVehicles"]) if opts.get("maxVehicles") else None
+        days = int(opts.get("days") or 1)
         hours = float(opts.get("hours", 18))
-        seed = int(opts.get("seed", 42))
+        seeds = [int(x) for x in opts.get("seeds") or []]
         commute = float(opts.get("commuteShare", 0.6))
         incidents = float(opts.get("incidentsPerHour", 4))
         speed = str(opts.get("speed", "max")).strip().lower()
@@ -343,8 +363,12 @@ def testsuite_start(opts):
         modes = [m for m in (opts.get("modes") or TESTSUITE_MODES) if m in TESTSUITE_MODES]
     except (TypeError, ValueError) as e:
         return {"ok": False, "error": f"bad setting: {e}"}
-    if not 1 <= max_vehicles <= 20000:
-        return {"ok": False, "error": "peak vehicles must be between 1 and 20000"}
+    if trips is None and max_vehicles is None:
+        return {"ok": False, "error": "give the trips per day, the most vehicles on the road, or both"}
+    if any(v is not None and v < 1 for v in (trips, max_vehicles, days)):
+        return {"ok": False, "error": "trips per day, vehicles on the road and days must be at least 1"}
+    if any(x < 0 for x in seeds):
+        return {"ok": False, "error": "seeds can't be negative"}
     if not 0.25 <= hours <= 18:
         return {"ok": False, "error": "hours must be between 0.25 and 18"}
     if not 0 <= commute <= 1 or not 0 <= incidents <= 60:
@@ -361,10 +385,37 @@ def testsuite_start(opts):
         return {"ok": False, "error": f"no city called '{city}' on the map"}
 
     run_id = time.strftime("%Y-%m-%d_%H-%M-%S")
-    argv = [sys.executable, "-u", TESTSUITE_SCRIPT, "--run-id", run_id, "--no-open",
-            "--max-vehicles", str(max_vehicles), "--city", city, "--speed", speed, "--hours", str(hours),
-            "--seed", str(seed), "--commute-share", str(commute), "--incidents-per-hour", str(incidents),
-            "--modes", ",".join(modes)]
+    argv = ["--city", city, "--speed", speed, "--hours", str(hours), "--days", str(days),
+            "--commute-share", str(commute), "--incidents-per-hour", str(incidents), "--modes", ",".join(modes)]
+    if trips:
+        argv += ["--trips-per-day", str(trips)]
+    if max_vehicles:
+        argv += ["--max-vehicles", str(max_vehicles)]
+    if seeds:
+        argv += ["--seeds", ",".join(map(str, seeds))]
+    return testsuite_launch(run_id, argv)
+
+
+def testsuite_add_days(opts):
+    """More days, with new seeds, for a run that already has results."""
+    if testsuite_active():
+        return {"ok": False, "error": "a test run is already in progress - wait for it or stop it first"}
+    run_id = str(opts.get("runId") or "")
+    run = next((r for r in testsuite_list() if r["id"] == run_id), None)
+    if not run or not run.get("canExtend"):
+        return {"ok": False, "error": "days can't be added to this run"}
+    try:
+        days = int(opts.get("days") or 0)
+    except (TypeError, ValueError):
+        days = 0
+    if days < 1:
+        return {"ok": False, "error": "the number of days must be at least 1"}
+    return testsuite_launch(run_id, ["--add-days", str(days)])
+
+
+def testsuite_launch(run_id, args):
+    global TESTSUITE_PROC
+    argv = [sys.executable, "-u", TESTSUITE_SCRIPT, "--run-id", run_id, "--no-open", *args]
     os.makedirs(TESTSUITE_RESULTS_DIR, exist_ok=True)
     log_path = os.path.join(TESTSUITE_RESULTS_DIR, f".{run_id}.{TESTSUITE_LOG_NAME}")
     flags = (subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW) if os.name == "nt" else 0
@@ -372,7 +423,7 @@ def testsuite_start(opts):
         proc = subprocess.Popen(argv, cwd=HERE, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
                                 creationflags=flags)
     with _testsuite_lock:
-        TESTSUITE_PROC = (proc, run_id)
+        TESTSUITE_PROC = (proc, run_id, time.time())
     print(f"[testsuite] started run {run_id} (pid {proc.pid})", flush=True)
     return {"ok": True, "runId": run_id}
 
@@ -384,6 +435,9 @@ def testsuite_stop():
     run_dir = os.path.join(TESTSUITE_RESULTS_DIR, active["id"])
     status = _read_json(os.path.join(run_dir, "status.json")) or {}
     pid = status.get("pid")
+    with _testsuite_lock:
+        if TESTSUITE_PROC and TESTSUITE_PROC[1] == active["id"] and TESTSUITE_PROC[0].poll() is None:
+            pid = TESTSUITE_PROC[0].pid  # status.json may still be from before days were added
     if pid:
         if os.name == "nt":  # the run and the engines it started
             subprocess.run(["taskkill", "/T", "/F", "/PID", str(int(pid))], capture_output=True)
@@ -905,6 +959,15 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 length = int(self.headers.get("Content-Length", 0))
                 raw = self.rfile.read(length) if length else b"{}"
                 self._send_json(200, testsuite_start(json.loads(raw) if raw.strip() else {}))
+            except Exception as e:
+                self._send_json(400, {"ok": False, "error": str(e)})
+            return
+
+        if self.path == "/api/testsuite/add-days":
+            try:
+                length = int(self.headers.get("Content-Length", 0))
+                raw = self.rfile.read(length) if length else b"{}"
+                self._send_json(200, testsuite_add_days(json.loads(raw) if raw.strip() else {}))
             except Exception as e:
                 self._send_json(400, {"ok": False, "error": str(e)})
             return

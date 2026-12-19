@@ -16,6 +16,7 @@ const CONFIG_DEFAULTS = {
   defaultLanes: 1,
   defaultLaneWidth: 3.2,
   zoomSensitivity: 1.0,
+  scrollAction: "auto",    // two fingers pan and a mouse wheel zooms; or "pan" / "zoom" for both
   intersectionZoomThreshold: 0.75,
   showDirectionArrows: true,
   showSignalTimers: true,
@@ -116,6 +117,15 @@ function boolSetting(labelText, key, title) {
   return row;
 }
 
+function selectSetting(labelText, key, options, title) {
+  const input = el("select", {}, ...options.map(([value, text]) => el("option", { value }, text)));
+  input.value = Config[key];
+  input.addEventListener("change", () => { Config[key] = input.value; saveConfig(); });
+  const field = el("div", { class: "field" }, el("label", {}, labelText), input);
+  if (title) field.title = title;
+  return field;
+}
+
 function rangeSetting(labelText, key, min, max, step, formatFn) {
   const readout = el("span", { class: "range-readout" }, formatFn ? formatFn(Config[key]) : String(Config[key]));
   const input = el("input", { type: "range", min: String(min), max: String(max), step: String(step), value: Config[key] });
@@ -145,7 +155,10 @@ function renderSettingsPanel() {
     numberSetting("Lane width (m)", "defaultLaneWidth", { min: 0.5, step: "0.1" }),
 
     el("div", { class: "section-title" }, "View"),
-    rangeSetting("Zoom / touchpad sensitivity", "zoomSensitivity", 0.3, 3, 0.1, v => v.toFixed(1) + "x"),
+    selectSetting("Scrolling on the map", "scrollAction", [
+      ["auto", "Touchpad pans, mouse wheel zooms"], ["pan", "Always pans"], ["zoom", "Always zooms"]],
+      "Pinching on a touchpad, or Ctrl with the mouse wheel, zooms in every case."),
+    rangeSetting("Zoom sensitivity", "zoomSensitivity", 0.3, 3, 0.1, v => v.toFixed(1) + "x"),
     rangeSetting("Intersection marker zoom threshold", "intersectionZoomThreshold", 0.25, 2, 0.05, v => Math.round(v * 100) + "%"),
     boolSetting("Road-level zoom (hide smaller roads when zoomed out)", "roadLevelZoom",
       "Zoomed out, residential and service streets are left off the map (and can't be clicked), then tertiary and secondary roads too as you zoom further out. Major roads always stay."),
