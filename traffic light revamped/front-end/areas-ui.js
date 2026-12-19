@@ -21,6 +21,7 @@
 // the two classification layers are drawn, which jurisdiction levels within
 // the first one, and whether names are painted over them.
 function areaLayerVisible(area) {
+  if (area.isDefault && !Config.showDefaultAreas) return false;
   if (area.kind === "zone") return !!Config.showZones;
   if (!Config.showJurisdictions) return false;
   const levels = Config.jurisdictionLevels || {};
@@ -48,7 +49,9 @@ function drawAreas() {
     if (!rectsOverlap(areaBBox(a), vis)) continue;
     (a.kind === "zone" ? zones : juris).push(a);
   }
-  juris.sort((a, b) => JURISDICTION_RANK[a.level] - JURISDICTION_RANK[b.level]);
+  // Default areas go under everything else in their layer.
+  zones.sort((a, b) => !!b.isDefault - !!a.isDefault);
+  juris.sort((a, b) => !!b.isDefault - !!a.isDefault || JURISDICTION_RANK[a.level] - JURISDICTION_RANK[b.level]);
 
   for (const a of zones) drawOneArea(a);
   for (const a of juris) drawOneArea(a);
@@ -56,6 +59,16 @@ function drawAreas() {
 
 function traceAreaPath(poly) {
   ctx.beginPath();
+  addRingToPath(poly);
+}
+
+// Every part and hole of an area; fill it with "evenodd" to keep holes open.
+function traceAreaShape(parts) {
+  ctx.beginPath();
+  for (const part of parts) for (const ring of part) addRingToPath(ring);
+}
+
+function addRingToPath(poly) {
   const p0 = worldToScreen(poly[0].x, poly[0].y);
   ctx.moveTo(p0.x, p0.y);
   for (let i = 1; i < poly.length; i++) {
@@ -70,18 +83,26 @@ function drawOneArea(area) {
   const isSel = isSelected("area", area.id);
   const isFocused = AreaFocus.active && AreaFocus.ids.has(area.id);
   const hl = searchHighlightFactor("area", area.id);
+  // "Unassigned" ground covers whole cities, so it is only tinted while that
+  // level is being worked on.
+  if (area.isDefault && area.kind === "jurisdiction" && !isSel && !isFocused
+    && !(window.AreaTools && AreaTools.workingOn(area))) return;
 
   ctx.save();
-  traceAreaPath(area.polygon);
+  // While it is being dragged or reshaped, the preview is drawn instead.
+  traceAreaShape((window.AreaTools && AreaTools.liveParts(area)) || area.parts);
 
   if (style.fill) {
     ctx.fillStyle = style.fill;
-    ctx.fill();
+    ctx.fill("evenodd");
   }
   if (isSel || isFocused) {
     ctx.fillStyle = isSel ? "rgba(67, 97, 238, 0.10)" : "rgba(67, 97, 238, 0.06)";
-    ctx.fill();
+    ctx.fill("evenodd");
   }
+  // A default area is only the leftover ground: its borders are already drawn
+  // by the areas around it.
+  if (area.isDefault && !isSel && !isFocused && !hl) { ctx.restore(); return; }
 
   ctx.lineJoin = "round";
   ctx.setLineDash(area.kind === "jurisdiction" ? (style.dash || []) : []);
@@ -119,7 +140,7 @@ function drawAreaLabels() {
   // wherever their centroids land close together.
   const candidates = [];
   for (const area of State.areas.values()) {
-    if (!areaVisible(area)) continue;
+    if (!areaVisible(area) || (area.isDefault && !isSelected("area", area.id))) continue;
     const bb = areaBBox(area);
     if (!rectsOverlap(bb, vis)) continue;
     const widthPx = (bb.maxX - bb.minX) * State.view.scale;
@@ -166,44 +187,6 @@ function drawAreaLabels() {
     ctx.fillText(sub, sp.x, sp.y + size * 0.95);
   }
   ctx.restore();
-}
-
-/* ---------------- Live preview while drawing an area ---------------- */
-
-// Same dashed-outline treatment as the road/building previews in
-// map-core's render(), tinted with the pending layer's own colour so it is
-// obvious whether a jurisdiction or a zone is being drawn.
-function drawAreaDrawingPreview() {
-  const da = State.drawingArea;
-  if (!da || !da.points.length) return;
-  const style = da.kind === "zone"
-    ? (ZONE_STYLE[da.zoneType] || ZONE_STYLE_FALLBACK)
-    : (JURISDICTION_STYLE[da.level] || JURISDICTION_STYLE.locality);
-
-  const screenPts = da.points.map(p => worldToScreen(p.x, p.y));
-  if (State.ghostPoint) screenPts.push(worldToScreen(State.ghostPoint.x, State.ghostPoint.y));
-
-  ctx.save();
-  ctx.strokeStyle = style.stroke;
-  ctx.setLineDash([6, 4]);
-  ctx.lineWidth = 2.2;
-  ctx.beginPath();
-  ctx.moveTo(screenPts[0].x, screenPts[0].y);
-  for (let i = 1; i < screenPts.length; i++) ctx.lineTo(screenPts[i].x, screenPts[i].y);
-  if (screenPts.length >= 3) {
-    ctx.closePath();
-    ctx.fillStyle = style.fill || "rgba(67, 97, 238, 0.08)";
-    ctx.fill();
-  }
-  ctx.stroke();
-  ctx.restore();
-
-  for (const sp of screenPts.slice(0, State.ghostPoint ? -1 : undefined)) {
-    ctx.beginPath();
-    ctx.arc(sp.x, sp.y, 4, 0, Math.PI * 2);
-    ctx.fillStyle = style.stroke;
-    ctx.fill();
-  }
 }
 
 /* ---------------- Search result highlight ---------------- */
@@ -295,11 +278,11 @@ function findAreaAt(world, tolerancePx = AREA_EDGE_TOLERANCE_PX) {
   const tol = tolerancePx / State.view.scale;
   let best = null, bestSize = Infinity;
   for (const a of State.areas.values()) {
-    if (!areaVisible(a)) continue;
+    if (!areaVisible(a) || a.isDefault) continue;
     const bb = areaBBox(a);
     if (world.x < bb.minX - tol || world.x > bb.maxX + tol
       || world.y < bb.minY - tol || world.y > bb.maxY + tol) continue;
-    if (distPointToPolygonEdge(world, a.polygon) > tol) continue;
+    if (AreaGeo.edgeDist(a.parts, world) > tol) continue;
     const size = areaSizeM2(a);
     if (size < bestSize) { best = a.id; bestSize = size; }
   }
@@ -345,7 +328,7 @@ function ensureSearchIndex() {
 
   // --- areas (both kinds) ---
   for (const area of State.areas.values()) {
-    if (!area.name) continue;
+    if (!area.name || area.isDefault) continue;
     const chain = area.kind === "jurisdiction" ? jurisdictionChainOfArea(area) : jurisdictionChainAtPoint(areaCentroid(area));
     const context = chain.filter(a => a.id !== area.id).map(a => areaDisplayName(a)).reverse().join(", ");
     push({
@@ -883,12 +866,14 @@ function renderAreasPanel() {
 
   box.append(el("hr", { class: "area-sep" }));
   box.append(toggleRow("Zones (land use)", () => Config.showZones, v => { Config.showZones = v; }));
+  box.append(toggleRow("Default areas (not drawn on)", () => Config.showDefaultAreas, v => { Config.showDefaultAreas = v; }, ZONE_STYLE.unzoned));
   box.append(toggleRow("Area names", () => Config.showAreaLabels, v => { Config.showAreaLabels = v; }));
 
   // Counts per layer, so it is obvious at a glance whether a level has been
   // mapped at all yet.
   const counts = new Map();
   for (const a of State.areas.values()) {
+    if (a.isDefault) continue;
     const key = a.kind === "jurisdiction" ? a.level : "zone";
     counts.set(key, (counts.get(key) || 0) + 1);
   }
@@ -1002,11 +987,11 @@ function renderFocusList() {
   const areas = Array.from(State.areas.values())
     .filter(a => a.kind === "jurisdiction" && a.level === FocusPanel.level)
     .filter(a => !filter || normalizeSearchText(areaDisplayName(a)).includes(filter))
-    .sort((a, b) => areaDisplayName(a).localeCompare(areaDisplayName(b)));
+    .sort((a, b) => !!a.isDefault - !!b.isDefault || areaDisplayName(a).localeCompare(areaDisplayName(b)));
 
   if (!areas.length) {
     list.append(el("div", { class: "area-hint" },
-      `No ${JURISDICTION_LABEL[FocusPanel.level].toLowerCase()} drawn yet — use Add ▸ Jurisdiction Area.`));
+      `No ${JURISDICTION_LABEL[FocusPanel.level].toLowerCase()} drawn yet — use the Draw tool on the right.`));
     return;
   }
 
@@ -1140,9 +1125,9 @@ function childAreasOf(area) {
   const rank = JURISDICTION_RANK[area.level];
   const out = [];
   for (const other of State.areas.values()) {
-    if (other.kind !== "jurisdiction" || other.id === area.id) continue;
+    if (other.kind !== "jurisdiction" || other.id === area.id || other.isDefault) continue;
     if (JURISDICTION_RANK[other.level] <= rank) continue;
-    if (pointInPolygon(areaCentroid(other), area.polygon)) out.push(other);
+    if (areaContains(area, areaCentroid(other))) out.push(other);
   }
   out.sort((a, b) => JURISDICTION_RANK[a.level] - JURISDICTION_RANK[b.level] || areaDisplayName(a).localeCompare(areaDisplayName(b)));
   return out;

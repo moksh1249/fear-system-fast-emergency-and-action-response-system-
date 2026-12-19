@@ -155,7 +155,7 @@ const State = {
 
   drawingWay: null, // { nodeIds: [...], curve: 'line'|'spline', createdNodeIds:Set }
   drawingBuilding: null, // { points: [{x,y}, ...] } - see startBuildingDrawing
-  drawingArea: null, // { points, kind, level|zoneType } - see startAreaDrawing (areas.js)
+  drawingArea: null, // { points: [{x,y,on?}] } - see area-tools.js
   ghostPoint: null, // world point for live preview while drawing a road
 
   drag: null, // active drag/rotate operation, see startDrag()
@@ -512,9 +512,8 @@ function backfillRoadDefaults() {
 }
 
 function updateUndoButtons() {
-  const undoBtn = $("#undoBtn"), redoBtn = $("#redoBtn");
-  if (undoBtn) undoBtn.disabled = State.undoStack.length === 0;
-  if (redoBtn) redoBtn.disabled = State.redoStack.length === 0;
+  for (const b of document.querySelectorAll("#undoBtn, #tbUndo")) b.disabled = State.undoStack.length === 0;
+  for (const b of document.querySelectorAll("#redoBtn, #tbRedo")) b.disabled = State.redoStack.length === 0;
 }
 
 /* ---------------- Autosave ---------------- */
@@ -985,9 +984,6 @@ function render() {
     }
   }
 
-  // live preview of the jurisdiction/zone polygon currently being drawn
-  if (typeof drawAreaDrawingPreview === "function") drawAreaDrawingPreview();
-
   // nodes - a joined group (see joinNodesIntoGroup) reads as ONE
   // intersection: only its primary member gets a marker, drawn at the
   // group's centroid rather than the primary's own point, so a join of
@@ -1076,6 +1072,8 @@ function render() {
   // never buried under a road surface, and the search pulse rides above
   // everything so a just-found feature is findable at a glance.
   if (typeof drawAreaLabels === "function") drawAreaLabels();
+  // outline being drawn, corner handles (area-tools.js, editor only)
+  if (window.AreaTools) AreaTools.draw();
   if (typeof drawSearchHighlights === "function") drawSearchHighlights();
 
   // selection extras: rotate handle for a single selected way, or for a
@@ -2376,7 +2374,7 @@ function drawCirclePreview(drag) {
 /* ---- move / rotate ---- */
 
 function updateStatusCounts() {
-  const areas = State.areas ? State.areas.size : 0;
+  const areas = State.areas ? Array.from(State.areas.values()).filter(a => !a.isDefault).length : 0;
   $("#statCounts").textContent = `${State.nodes.size} nodes, ${State.ways.size} roads`
     + (areas ? `, ${areas} areas` : "");
 }

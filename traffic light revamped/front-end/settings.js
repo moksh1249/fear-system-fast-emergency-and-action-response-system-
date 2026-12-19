@@ -38,6 +38,8 @@ const CONFIG_DEFAULTS = {
   showJurisdictions: true,
   showZones: true,
   showAreaLabels: true,
+  showDefaultAreas: true, // the ground no zone/district/locality has claimed
+  areaSnap: true,         // new borders stick to existing ones close by
   jurisdictionLevels: { country: true, state: true, city: true, district: true, locality: true },
   iconSizeMultiplier: 1,
   inspectorWidth: 340,

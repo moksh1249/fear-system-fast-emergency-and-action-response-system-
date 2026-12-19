@@ -138,7 +138,14 @@ class ProjectMap extends ChangeNotifier {
     for (final a in d['areas'] as List? ?? const []) {
       final p = (a[3] as List).cast<num>();
       if (p.length < 6) continue;
-      areas.add(MapArea(a[0] as String? ?? '', a[1] as String? ?? '', _polygon(p)));
+      final path = _polygon(p);
+      if (a.length > 4) {
+        path.fillType = ui.PathFillType.evenOdd;
+        for (final hole in a[4] as List) {
+          path.addPath(_polygon((hole as List).cast<num>()), Offset.zero);
+        }
+      }
+      areas.add(MapArea(a[0] as String? ?? '', a[1] as String? ?? '', path));
     }
     signalNodes
       ..clear()

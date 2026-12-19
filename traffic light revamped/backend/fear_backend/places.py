@@ -60,7 +60,7 @@ def _load() -> dict:
             })
         for ar in raw.get("areas", []):
             poly = ar.get("polygon") or []
-            if not ar.get("name") or not poly:
+            if not ar.get("name") or not poly or ar.get("default"):
                 continue
             cx, cy = geo.centroid((p["x"], p["y"]) for p in poly)
             lat, lon = geo.to_latlon(cx, cy)

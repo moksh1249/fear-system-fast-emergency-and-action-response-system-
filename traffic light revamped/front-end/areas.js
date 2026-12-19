@@ -24,6 +24,11 @@
         commercial, industrial, ...). Zones overlap the jurisdiction
         layer freely and have no hierarchy of their own.
 
+   Within one layer (all zones, or all jurisdictions of one level)
+   areas never overlap: every spot belongs to exactly one of them. The
+   ground nobody has drawn on belongs to that layer's DEFAULT area
+   ("Unzoned land", "Unassigned locality"), see area-ops.js.
+
    This file owns the data model for both, the spatial indexes,
    address derivation, the road span classification that drives the
    level-of-detail focus (see AreaFocus), the rendering of the area
@@ -79,6 +84,7 @@ const ZONE_STYLE = {
   special_economic: { stroke: "#f72585", fill: "rgba(247, 37, 133, 0.16)" },
   heritage:         { stroke: "#b08968", fill: "rgba(176, 137, 104, 0.22)" },
   other:            { stroke: "#6c6478", fill: "rgba(108, 100, 120, 0.16)" },
+  unzoned:          { stroke: "#8a8296", fill: "rgba(108, 100, 120, 0.07)" }, // the default zone only
 };
 const ZONE_STYLE_FALLBACK = ZONE_STYLE.other;
 
@@ -150,23 +156,6 @@ function polygonAreaCentroid(poly) {
   return { x: cx / (6 * a), y: cy / (6 * a) };
 }
 
-function polygonArea(poly) {
-  let a = 0;
-  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
-    a += poly[j].x * poly[i].y - poly[i].x * poly[j].y;
-  }
-  return Math.abs(a * 0.5);
-}
-
-function distPointToPolygonEdge(p, poly) {
-  let best = Infinity;
-  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
-    const d = distPointToSegment(p, poly[j], poly[i]);
-    if (d < best) best = d;
-  }
-  return best;
-}
-
 function bboxContainsPoint(bb, p) {
   return p.x >= bb.minX && p.x <= bb.maxX && p.y >= bb.minY && p.y <= bb.maxY;
 }
@@ -189,14 +178,38 @@ function bboxPad(bb, m) {
 
 // One area record, as stored in map_data.json's top-level "areas" array:
 //   { id, kind:"jurisdiction"|"zone", level?, zoneType?, name, polygon:[{x,y}],
-//     stations?:[amenityId], tags?:{} }
+//     parts?:[[outer, hole, ...], ...], stations?:[amenityId], tags?:{}, default? }
+// `parts` is the real shape (see area-geometry.js) and is always present in
+// memory; the file leaves it out for a plain outline, where `polygon` says it
+// all. `polygon` is always the outline of the biggest part.
 // `level` is only meaningful for kind:"jurisdiction", `zoneType` only for
 // kind:"zone", and `stations` only for jurisdictions.
+
+function setAreaParts(area, parts) {
+  area.parts = parts;
+  area.polygon = parts[0][0];
+}
+
+function areaContains(area, p) {
+  return AreaGeo.contains(area.parts, p);
+}
+
+function readAreaParts(a) {
+  const ring = r => Array.isArray(r) && r.length >= 3 ? r.map(p => ({ x: p.x, y: p.y })) : null;
+  if (Array.isArray(a.parts)) {
+    const parts = a.parts.map(part => (Array.isArray(part) && ring(part[0]) ? part.map(ring).filter(Boolean) : null)).filter(Boolean);
+    if (parts.length) return parts;
+  }
+  const only = ring(a.polygon);
+  return only ? [[only]] : null;
+}
 
 function loadAreas(list) {
   State.areas = new Map();
   for (const a of (list || [])) {
-    if (!a || !Array.isArray(a.polygon) || a.polygon.length < 3) continue;
+    // Default areas are worked out again from the others (refreshDefaultAreas).
+    const parts = a && !a.default && readAreaParts(a);
+    if (!parts) continue;
     const kind = a.kind === "zone" ? "zone" : "jurisdiction";
     State.areas.set(a.id, {
       id: a.id,
@@ -204,11 +217,13 @@ function loadAreas(list) {
       level: kind === "jurisdiction" ? (JURISDICTION_RANK[a.level] != null ? a.level : "locality") : undefined,
       zoneType: kind === "zone" ? (a.zoneType || "other") : undefined,
       name: a.name != null ? String(a.name) : "",
-      polygon: a.polygon.map(p => ({ x: p.x, y: p.y })),
+      polygon: parts[0][0],
+      parts,
       stations: kind === "jurisdiction" && Array.isArray(a.stations) ? a.stations.slice() : [],
       tags: a.tags ? { ...a.tags } : {},
     });
   }
+  refreshDefaultAreas();
   areasInvalidate();
   AreaFocus.clear(false);
 }
@@ -223,6 +238,8 @@ function serializeAreas() {
       zoneType: a.kind === "zone" ? a.zoneType : undefined,
       name: a.name || "",
       polygon: a.polygon.map(p => ({ x: p.x, y: p.y })),
+      parts: a.parts.length > 1 || a.parts[0].length > 1 ? a.parts : undefined,
+      default: a.isDefault || undefined,
       stations: a.kind === "jurisdiction" && a.stations && a.stations.length ? a.stations.slice() : undefined,
       tags: a.tags && Object.keys(a.tags).length ? a.tags : undefined,
     });
@@ -316,8 +333,8 @@ function ensureAreaIndex() {
 
   let world = null;
   for (const a of State.areas.values()) {
-    const bbox = polygonBounds(a.polygon);
-    AreaIndex.meta.set(a.id, { bbox, centroid: polygonAreaCentroid(a.polygon), area: polygonArea(a.polygon) });
+    const bbox = AreaGeo.bounds(a.parts);
+    AreaIndex.meta.set(a.id, { bbox, centroid: AreaGeo.insidePoint(a.parts), area: AreaGeo.area(a.parts) });
     world = bboxUnion(world, bbox);
   }
   // Keep the grid at a sane number of cells no matter how big the mapped
@@ -354,16 +371,18 @@ function areaBBox(areaOrId) {
   const m = AreaIndex.meta.get(id);
   if (m) return m.bbox;
   const a = State.areas.get(id);
-  return a ? polygonBounds(a.polygon) : null;
+  return a ? AreaGeo.bounds(a.parts) : null;
 }
 
+// Where an area's name goes and what its place in the hierarchy is read at:
+// always a point inside it, also for a ring- or C-shaped one.
 function areaCentroid(areaOrId) {
   ensureAreaIndex();
   const id = typeof areaOrId === "string" ? areaOrId : areaOrId.id;
   const m = AreaIndex.meta.get(id);
   if (m) return m.centroid;
   const a = State.areas.get(id);
-  return a ? polygonAreaCentroid(a.polygon) : { x: 0, y: 0 };
+  return a ? AreaGeo.insidePoint(a.parts) : { x: 0, y: 0 };
 }
 
 function areaSizeM2(areaOrId) {
@@ -385,7 +404,7 @@ function areasAtPoint(p) {
   for (const a of bucket) {
     const m = AreaIndex.meta.get(a.id);
     if (m && !bboxContainsPoint(m.bbox, p)) continue;
-    if (pointInPolygon(p, a.polygon)) out.push(a);
+    if (areaContains(a, p)) out.push(a);
   }
   return out;
 }
@@ -393,12 +412,13 @@ function areasAtPoint(p) {
 // The jurisdiction chain at a point, coarse -> fine, one entry per level that
 // actually has a polygon there (levels with no polygon are simply absent).
 // Where two areas of the SAME level overlap, the smaller one wins - the finer
-// drawing is the more specific answer.
+// drawing is the more specific answer. "Unassigned" default areas are not part
+// of anyone's address, so they are left out.
 function jurisdictionChainAtPoint(p) {
   const hits = areasAtPoint(p);
   const best = new Array(JURISDICTION_LEVELS.length).fill(null);
   for (const a of hits) {
-    if (a.kind !== "jurisdiction") continue;
+    if (a.kind !== "jurisdiction" || a.isDefault) continue;
     const rank = JURISDICTION_RANK[a.level];
     if (rank == null) continue;
     const cur = best[rank];
@@ -679,6 +699,7 @@ function wayAreaFootprint(wayId) {
     for (let rank = 0; rank < seen.length; rank++) {
       if (!seen[rank]) byRank[rank].add("\u0000outside");
     }
+    for (const a of areasAtPoint(p)) if (a.isDefault) touched.add(a.id); // so it can be focused
   }
 
   // The coarsest level this road spans more than one area of. Levels nobody
@@ -702,7 +723,7 @@ function wayAreaFootprint(wayId) {
 function hasAnyAreaAtRank(rank) {
   const level = JURISDICTION_LEVELS[rank];
   for (const a of State.areas.values()) {
-    if (a.kind === "jurisdiction" && a.level === level) return true;
+    if (a.kind === "jurisdiction" && a.level === level && !a.isDefault) return true;
   }
   return false;
 }
@@ -908,69 +929,14 @@ function focusStats() {
    MUTATION (editor-only - see areaEditable)
    ============================================================ */
 
-// Drawing an area polygon mirrors startBuildingDrawing/addBuildingVertex/
-// finishBuildingDrawing in editor.js exactly (click points, Enter or
-// double-click to close, Esc to cancel) - State.drawingArea carries the
-// pending kind/level/zoneType so the finished polygon lands in the right
-// layer without a second prompt.
-function startAreaDrawing(kind, levelOrType) {
-  State.drawingArea = {
-    points: [],
-    kind: kind === "zone" ? "zone" : "jurisdiction",
-    level: kind === "jurisdiction" ? levelOrType : undefined,
-    zoneType: kind === "zone" ? levelOrType : undefined,
-  };
-  State.ghostPoint = null;
-  markDirty();
-}
-
-function addAreaVertex(world) {
-  if (!State.drawingArea) return;
-  State.drawingArea.points.push({ x: world.x, y: world.y });
-  markDirty();
-}
-
-function cancelAreaDrawing() {
-  if (!State.drawingArea) return;
-  State.drawingArea = null;
-  State.ghostPoint = null;
-  markDirty();
-}
-
-function finishAreaDrawing() {
-  const da = State.drawingArea;
-  if (!da) return;
-  // newId/pushUndo only exist on the editing page. Nothing on the read-only
-  // page can start an area drawing in the first place, but this keeps the
-  // guarantee local rather than depending on that being true elsewhere.
-  if (!areaEditable()) { cancelAreaDrawing(); return; }
-  if (da.points.length < 3) { cancelAreaDrawing(); return; }
-  areaPushUndo();
-  const id = newId(da.kind === "zone" ? "z" : "j");
-  const area = {
-    id,
-    kind: da.kind,
-    level: da.kind === "jurisdiction" ? da.level : undefined,
-    zoneType: da.kind === "zone" ? da.zoneType : undefined,
-    name: "",
-    polygon: da.points.slice(),
-    stations: [],
-    tags: {},
-  };
-  State.areas.set(id, area);
-  State.drawingArea = null;
-  State.ghostPoint = null;
-  areasInvalidate();
-  if (typeof setTool === "function") setTool("select");
-  setSelection([{ type: "area", id }]);
-  areaSaved();
-  markDirty();
-  toast(`${areaTypeLabel(area)} created — name it in the inspector`);
-  return id;
-}
+// Drawing, cutting, joining and reshaping live in area-ops.js (the rules)
+// and area-tools.js (the editor's tools for them).
 
 function deleteAreaSilent(id) {
+  const area = State.areas.get(id);
+  if (!area || area.isDefault) return;
   State.areas.delete(id);
+  refreshDefaultAreas(); // its ground goes back to the default area
   areasInvalidate();
   if (AreaFocus.ids.has(id)) {
     const rest = Array.from(AreaFocus.ids).filter(x => x !== id);
@@ -981,6 +947,7 @@ function deleteAreaSilent(id) {
 function deleteArea(id) {
   const area = State.areas.get(id);
   if (!area) return;
+  if (area.isDefault) { toast(`${areaDisplayName(area)} is whatever nobody has drawn on - it can't be deleted`); return; }
   areaPushUndo();
   deleteAreaSilent(id);
   clearSelection();
@@ -1000,6 +967,8 @@ function setAreaLevel(area, level) {
   if (JURISDICTION_RANK[level] == null) return;
   areaPushUndo();
   area.level = level;
+  carveFromLayer(area, area.parts); // it takes its ground at the new level
+  refreshDefaultAreas();
   areasInvalidate();
   areaSaved();
   // A focus pinned to this area is now at a different level - re-derive it so
@@ -1035,7 +1004,7 @@ function stationsInsideArea(area) {
   const out = [];
   for (const a of State.amenities.values()) {
     if (!isPoliceAmenity(a)) continue;
-    if (pointInPolygon(a, area.polygon)) out.push(a);
+    if (areaContains(area, a)) out.push(a);
   }
   return out;
 }
@@ -1096,7 +1065,7 @@ function buildingsInsideArea(area) {
   for (const b of State.buildings.values()) {
     const c = buildingCentroid(b);
     if (!bboxContainsPoint(bb, c)) continue;
-    if (pointInPolygon(c, area.polygon)) out.push(b);
+    if (areaContains(area, c)) out.push(b);
   }
   return out;
 }

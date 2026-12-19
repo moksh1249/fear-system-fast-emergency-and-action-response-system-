@@ -20,7 +20,8 @@ meta.origin), rounded to 0.1 m, as positional arrays:
              surface joining the road ends of one junction (roads stop a
              few metres short of a junction, see osm_to_json.py)
   buildings  [[x0, y0, ...], ...]
-  areas      [kind, zoneType|level, name, [x0, y0, ...]]
+  areas      [kind, zoneType|level, name, [x0, y0, ...], [hole, ...]?]
+             one row per separate part of an area
   amenities  [amenity, name, x, y]
   lamps      [x, y]          - same order as signals.layout(), coloured by the live tick
   signals    [nodeId, x, y]
@@ -175,9 +176,14 @@ def _build() -> dict:
 
     areas = []
     for a in raw.get("areas", []):
-        poly = a.get("polygon") or []
-        if len(poly) >= 3:
-            areas.append([a.get("kind"), a.get("zoneType") or a.get("level") or "", a.get("name") or "", _flat(poly)])
+        if a.get("default"):  # only the ground nobody has drawn on
+            continue
+        for part in a.get("parts") or [[a.get("polygon") or []]]:
+            if len(part[0]) >= 3:
+                row = [a.get("kind"), a.get("zoneType") or a.get("level") or "", a.get("name") or "", _flat(part[0])]
+                if len(part) > 1:
+                    row.append([_flat(hole) for hole in part[1:]])
+                areas.append(row)
     sigs = [[nid, _r(n.get("x")), _r(n.get("y"))] for nid, n in nodes.items() if n.get("signal")]
     meta = raw.get("meta", {})
     version = mapraw.version()

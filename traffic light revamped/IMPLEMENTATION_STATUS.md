@@ -7,7 +7,8 @@ delivery with a checkpoint after each phase, flow-channel fidelity (not
 per-lane microscopic), real vehicle hitboxes, auto-detected hospitals/fire
 stations/police stations as ambulance/firetruck/police depots (Session 4).
 
-Last updated: 2026-12-18 (session 8 - the traffic test suite, see below;
+Last updated: 2026-12-19 (session 9 - zone and jurisdiction editing, see "Editing rules";
+before that session 8 - the traffic test suite, see below;
 session 7 - the driver and road model;
 before that session 6 - see "Session 4"/"Session 5" notes
 throughout for what changed against the "done this session" state above
@@ -641,6 +642,34 @@ shared scripts loaded by **both** pages (after `redlight.js`, before
 addresses, road span classification, focus) and `areas-ui.js` (rendering,
 hit-testing, search, sidebar panels, the read-only inspector sections).
 
+**Editing rules (session 9).** `area-geometry.js` (polygon engine),
+`area-ops.js` (the rules, shared by zones and jurisdictions) and
+`area-tools.js` (editor tools) replace draw-once outlines:
+- Areas in one layer (all zones, or the jurisdictions of one level) never
+  overlap. New ground is cut out of whatever held it; an area cut in two stays
+  one area with two parts, and one covered completely is removed.
+- A zone drawn over a zone of the same type joins it and keeps the older name.
+  Jurisdictions never join by themselves: the new one takes the overlap.
+- Default areas hold the ground nobody has drawn on: "Unzoned land" (the whole
+  map plus 100 m), "Unassigned district" and "Unassigned locality" (the rest of
+  every city). They are worked out from the other areas on load and after every
+  change, can't be edited, and are left out of addresses, search, road spans,
+  traffic generation and the phone map.
+- New borders stick to existing ones within 14 px (Alt switches it off) and
+  follow them between two snapped points, so neighbours share the same line.
+- Outlines come from clicked points or from a whole road block (the closed
+  block of roads around the pointer; service lanes and paths don't count).
+- Toolbar on the right: Pan H, Select V, Move M, Draw D, Extend E, Erase X,
+  Reshape R, Merge J, undo/redo, delete, zoom.
+- Geometry is exact on a 1 cm grid, because shared borders are the case that
+  breaks floating-point clipping.
+- An area in the file may have `parts: [[outline, hole, ...], ...]`; `polygon`
+  is then the outline of its biggest part. `default: true` marks default areas.
+- Maps from before this can have overlaps; "Fix N old overlaps" in the sidebar
+  applies the rules to them in the order the areas were drawn.
+- Tests: `node front-end/tests/area-geometry.test.js`, and
+  `front-end/tests/area-tools.browser.js` in the editor's console.
+
 **Data model.** One new top-level `areas` array in `map_data.json`:
 `{ id, kind:"jurisdiction"|"zone", level?, zoneType?, name, polygon, stations?, tags? }`.
 Nothing else in the file changes: a building's/road's/amenity's membership is
@@ -744,13 +773,8 @@ rename. A static cross-file wiring check confirms both pages declare every
 function they call and every element id they look up.
 
 **Not done / known limits:**
-- Area polygons cannot be reshaped after creation (delete and redraw) — a
-  deliberate choice, since dragging a boundary by accident silently
-  re-addresses everything inside it. Vertex editing would need the same
-  reshape affordance roads have.
-- Areas are hit-tested by their **boundary line** only (10 px), never their
-  interior fill — a country polygon covers the whole map, so an interior test
-  would make every empty click select it.
+- Filling road blocks stops at the centre of the nearest road, so the strip
+  between the two halves of a divided road stays in the default zone.
 - `LOD_SPAN_BY_LEVEL` is a constant, not a settings-panel field; "Include
   local roads anyway" in the Focus panel is the per-session escape hatch.
 - The C++ engine ignores the `areas` array entirely (it reads the map through

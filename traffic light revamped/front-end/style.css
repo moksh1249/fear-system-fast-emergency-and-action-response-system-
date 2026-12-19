@@ -282,6 +282,7 @@ body{
 /* ============================================================
    HINT (floating tip in top-left of workspace)
    ============================================================ */
+#hint:empty{ display: none; }
 #hint{
   position:absolute; top:12px; left:12px;
   background: var(--sidebar-bg);
@@ -1217,6 +1218,10 @@ body{
 #sidebar button.area-focus-apply:hover{ background: var(--accent-hover); }
 #sidebar .area-draw-btn{ margin-top: 2px; }
 
+/* ---- inspector: what you can do to an area's ground, merging ---- */
+.area-ground-btns{ display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 8px; }
+.area-ground-btns button{ margin: 0; }
+
 /* ---- inspector: assigned stations / managed zones ---- */
 .area-station-row{
   display: flex;
@@ -1264,5 +1269,59 @@ body{
 
 /* The area-drawing tools use the same crosshair affordance as the other
    polygon/point placement tools. */
-#mapCanvas[class*="tool-addArea"]{ cursor: crosshair; }
+#mapCanvas.tool-areaDraw, #mapCanvas.tool-areaExtend, #mapCanvas.tool-areaErase{ cursor: crosshair; }
+#mapCanvas.tool-areaReshape, #mapCanvas.tool-areaMerge{ cursor: pointer; }
+#mapCanvas.tool-move{ cursor: move; }
+
+/* ============================================================
+   TOOLBAR (right edge) and the area tools' option bar
+   ============================================================ */
+#toolbar{
+  width: 58px; flex-shrink: 0;
+  display: flex; flex-direction: column; gap: 4px;
+  padding: 8px 6px;
+  background: var(--topbar-bg);
+  border-left: 3px solid var(--border);
+  overflow-y: auto; overflow-x: hidden;
+  scrollbar-width: none;
+  z-index: 8;
+}
+#toolbar hr{ width: 100%; margin: 3px 0; border: none; border-top: 2px solid var(--border); flex-shrink: 0; }
+#toolbar button{
+  display: flex; flex-direction: column; align-items: center; gap: 1px;
+  flex-shrink: 0; width: 100%; padding: 4px 0 3px;
+  background: var(--panel-bg); color: var(--text);
+  border: 2px solid var(--border); border-radius: var(--radius-sm);
+  box-shadow: 2px 2px 0 var(--shadow);
+  font-family: var(--font); font-size: 9.5px; font-weight: 600; line-height: 1.2;
+  cursor: pointer;
+}
+#toolbar button:hover:not(:disabled){ background: var(--accent-light); transform: translate(1px,1px); box-shadow: 1px 1px 0 var(--shadow); }
+#toolbar button:disabled{ opacity: 0.4; cursor: default; }
+#toolbar button.active{ background: var(--accent); color: #fff; transform: translate(2px,2px); box-shadow: none; }
+#toolbar button:focus-visible, #areaOptions button:focus-visible, #areaOptions select:focus-visible{ outline: 3px solid var(--warning); outline-offset: 1px; }
+#toolbar svg{ width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+#toolbar svg .solid{ fill: currentColor; stroke: none; }
+
+#areaOptions{
+  position: absolute; top: 12px; left: 12px; max-width: calc(100% - 24px);
+  padding: 8px 10px;
+  background: var(--panel-bg);
+  border: 3px solid var(--border); border-radius: var(--radius);
+  box-shadow: 4px 4px 0 var(--shadow);
+  z-index: 4;
+}
+#areaOptions .ao-row{ display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+#areaOptions .ao-hint{ margin-top: 6px; max-width: 76ch; font-size: 12px; color: var(--muted); }
+#areaOptions .ao-name{ font-weight: 700; }
+#areaOptions .area-swatch{ width: 16px; height: 16px; }
+#areaOptions .ao-seg{ display: flex; border: 2px solid var(--border); border-radius: var(--radius-sm); overflow: hidden; }
+#areaOptions button, #areaOptions select{ font-family: var(--font); font-size: 12px; font-weight: 600; color: var(--text); background: var(--panel-bg); cursor: pointer; }
+#areaOptions .ao-seg button{ border: none; padding: 5px 9px; }
+#areaOptions .ao-seg button + button{ border-left: 2px solid var(--border); }
+#areaOptions select, #areaOptions .ao-btn{ border: 2px solid var(--border); border-radius: var(--radius-sm); padding: 4px 9px; }
+#areaOptions .ao-seg button.on{ background: var(--accent); color: #fff; }
+#areaOptions .ao-btn.on{ background: var(--warning); }
+#areaOptions .ao-go{ background: var(--success); }
+#areaOptions button:disabled{ opacity: 0.45; cursor: default; }
 #mapCanvas.tool-delArea{ cursor: not-allowed; }

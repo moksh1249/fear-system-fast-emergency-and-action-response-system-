@@ -295,7 +295,7 @@ def testsuite_options():
     cities = []
     data = _read_json(MAP_DATA_PATH) or {}
     for a in data.get("areas") or []:
-        if a.get("kind") == "jurisdiction" and a.get("polygon"):
+        if a.get("kind") == "jurisdiction" and a.get("polygon") and not a.get("default"):
             cities.append(a.get("name") or a.get("id"))
     return {"cities": sorted(set(cities), key=str.lower), "modes": list(TESTSUITE_MODES), "cpus": os.cpu_count() or 1}
 

@@ -297,8 +297,26 @@ class WeightedPicker:
 # The city: where people live, work and go
 # ---------------------------------------------------------------------------
 
+def in_area(x, y, area):
+    """Is the point on this area's ground? An area can have several parts, each
+    an outline followed by its holes; a plain one only has its outline."""
+    inside = False
+    for part in area.get("parts") or [[area["polygon"]]]:
+        for ring in part:
+            if point_in_polygon(x, y, ring):
+                inside = not inside
+    return inside
+
+
+def drawn_areas(map_data, kind):
+    """The default areas ("Unzoned land", "Unassigned locality") are only the
+    ground nobody has drawn on, so they say nothing about it."""
+    return [a for a in map_data.get("areas") or []
+            if a.get("kind") == kind and a.get("polygon") and not a.get("default")]
+
+
 def list_cities(map_data):
-    return [a for a in map_data.get("areas") or [] if a.get("kind") == "jurisdiction" and a.get("polygon")]
+    return drawn_areas(map_data, "jurisdiction")
 
 
 def find_city(map_data, name):
@@ -317,7 +335,7 @@ class City:
         if city_name:
             area = find_city(map_data, city_name)
             self.name = area.get("name") or area["id"]
-            routable = [n for n in routable if point_in_polygon(nodes[n]["x"], nodes[n]["y"], area["polygon"])]
+            routable = [n for n in routable if in_area(nodes[n]["x"], nodes[n]["y"], area)]
         else:
             self.name = "whole map"
         if len(routable) < 50:
@@ -328,18 +346,16 @@ class City:
         # Districts: the zones drawn in the editor.
         self.zones = []
         counts = Counter()
-        for a in map_data.get("areas") or []:
-            if a.get("kind") != "zone" or not a.get("polygon"):
-                continue
+        for a in drawn_areas(map_data, "zone"):
             ztype = a.get("zoneType") or "zone"
             counts[ztype] += 1
             label = (a.get("name") or "").strip() or f"{ztype} zone {counts[ztype]}"
-            self.zones.append({"id": a["id"], "type": ztype, "name": label, "polygon": a["polygon"]})
+            self.zones.append({"id": a["id"], "type": ztype, "name": label, "polygon": a["polygon"], "parts": a.get("parts")})
         self.zone_of = {}
         for nid in routable:
             n = nodes[nid]
             for z in self.zones:
-                if point_in_polygon(n["x"], n["y"], z["polygon"]):
+                if in_area(n["x"], n["y"], z):
                     self.zone_of[nid] = z
                     break
 
@@ -355,7 +371,7 @@ class City:
             if nid is None:
                 continue
             area = max(30.0, min(8000.0, polygon_area(b["polygon"])))
-            zone = next((z for z in self.zones if point_in_polygon(c["x"], c["y"], z["polygon"])), None)
+            zone = next((z for z in self.zones if in_area(c["x"], c["y"], z)), None)
             effect = ZONE_EFFECT.get(zone["type"], {}) if zone else {}
             for k, per_m2 in (("home", role[0]), ("work", role[1]), ("chores", role[2])):
                 weights[k][nid] += per_m2 * area * effect.get(k, (0, 1.0))[1]

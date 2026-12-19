@@ -57,12 +57,6 @@
 
     <aside id="sidebar">
       <div class="sidebar-section">
-        <div class="sidebar-section-title">Tools</div>
-        <button class="tool-btn active" data-tool="pan" title="Pan / Zoom (drag to pan, wheel to zoom)">🖐 Pan</button>
-        <button class="tool-btn" data-tool="select" title="Select, move nodes/roads, rotate roads. Shift-click or drag a box to select multiple.">🔍 Select / Move</button>
-      </div>
-
-      <div class="sidebar-section">
         <div class="sidebar-section-title">Add</div>
         <div class="dropdown" id="addDropdown">
           <button class="tool-btn" id="addMenuBtn" title="Add an intersection or road" type="button">➕ Add ▾</button>
@@ -87,7 +81,7 @@
         <button class="tool-btn" data-tool="delWay" title="Click a road to delete it">✕ Road</button>
         <button class="tool-btn" data-tool="delBuilding" title="Click a building to delete it">✕ Building</button>
         <button class="tool-btn" data-tool="delAmenity" title="Click an amenity to delete it">✕ Amenity</button>
-        <button class="tool-btn" data-tool="delArea" title="Click an area's boundary line to delete that jurisdiction or zone">✕ Area</button>
+        <button class="tool-btn" data-tool="delArea" title="Click inside a zone or jurisdiction to delete it; its ground goes back to the default area">✕ Area</button>
       </div>
 
       <div class="sidebar-section">
@@ -163,6 +157,8 @@
     <main id="workspace">
       <canvas id="mapCanvas"></canvas>
 
+      <div id="areaOptions" role="toolbar" aria-label="Area tool options" hidden></div>
+
       <div id="hint">Pan tool: drag to pan, scroll to zoom.</div>
 
       <div id="restoreBanner" hidden>
@@ -199,6 +195,26 @@
       </aside>
     </main>
 
+    <nav id="toolbar" aria-label="Tools">
+      <button type="button" class="tool-btn" data-tool="pan" title="Pan: drag the map (H)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v18M3 12h18M12 3l-3 3M12 3l3 3M12 21l-3-3M12 21l3-3M3 12l3-3M3 12l3 3M21 12l-3-3M21 12l-3 3"/></svg><span>Pan</span></button>
+      <button type="button" class="tool-btn" data-tool="select" title="Select: click things to see and edit them, drag roads and intersections to reshape them. Shift-click or drag a box for several. (V)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3l14 8-6 2-3 6z"/></svg><span>Select</span></button>
+      <button type="button" class="tool-btn" data-tool="move" title="Move: drag a zone, jurisdiction, road or building as a whole (M)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 11l5-5 5 5M12 6v8M4 13v6h16v-6"/></svg><span>Move</span></button>
+      <hr>
+      <button type="button" class="tool-btn" data-tool="areaDraw" title="Draw a new zone or jurisdiction (D)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8l8-4 8 5-3 10H7z"/><path d="M12 9v6M9 12h6"/></svg><span>Draw</span></button>
+      <button type="button" class="tool-btn" data-tool="areaExtend" title="Extend: add ground to an existing area (E)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h9v14H4z"/><path d="M16 12h5M18.5 9.5l2.5 2.5-2.5 2.5"/></svg><span>Extend</span></button>
+      <button type="button" class="tool-btn" data-tool="areaErase" title="Erase: take ground away from areas; it goes back to the default one (X)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 19l-5-5 9-9 7 7-7 7zM8 10l7 7M8 19h12"/></svg><span>Erase</span></button>
+      <button type="button" class="tool-btn" data-tool="areaReshape" title="Reshape: drag the corners of an area (R)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 2-2 10-10-2z"/><path d="M4 4h4v4H4zM16 6h4v4h-4zM14 16h4v4h-4zM4 14h4v4H4z" class="solid"/></svg><span>Reshape</span></button>
+      <button type="button" class="tool-btn" data-tool="areaMerge" title="Merge: pick two or more areas and join them (J)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h10v10H3z"/><path d="M11 9h10v10H11z"/></svg><span>Merge</span></button>
+      <hr>
+      <button type="button" id="tbUndo" title="Undo (Ctrl+Z)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5L3 10l5 5M3 10h11a6 6 0 010 12h-3"/></svg><span>Undo</span></button>
+      <button type="button" id="tbRedo" title="Redo (Ctrl+Y)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 5l5 5-5 5M21 10H10a6 6 0 000 12h3"/></svg><span>Redo</span></button>
+      <button type="button" id="tbDelete" title="Delete what is selected (Del)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14M9 7V4h6v3M7 7l1 13h8l1-13M10 11v5M14 11v5"/></svg><span>Delete</span></button>
+      <hr>
+      <button type="button" id="tbZoomIn" title="Zoom in (+)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span>In</span></button>
+      <button type="button" id="tbZoomOut" title="Zoom out (-)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg><span>Out</span></button>
+      <button type="button" id="tbFit" title="Fit the whole map in view"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/></svg><span>Fit</span></button>
+    </nav>
+
   </div>
 
   <footer id="statusbar">
@@ -213,8 +229,11 @@
 <script src="map-core.js"></script>
 <script src="settings.js"></script>
 <script src="redlight.js"></script>
+<script src="area-geometry.js"></script>
 <script src="areas.js"></script>
+<script src="area-ops.js"></script>
 <script src="areas-ui.js"></script>
+<script src="area-tools.js"></script>
 <script src="editor.js"></script>
 <script src="map-import.js"></script>
 <!-- TEMP: routing test/visualization harness - delete this line + routetest.js to remove -->

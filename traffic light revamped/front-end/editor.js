@@ -167,6 +167,10 @@ function selectWay(id) {
 }
 
 function deleteSelected() {
+  if (State.selected.some(s => s.type === "area" && (State.areas.get(s.id) || {}).isDefault)) {
+    toast("A default area is whatever nobody has drawn on - it can't be deleted");
+    return;
+  }
   if (!State.selected.length) return;
   pushUndo();
   const items = State.selected.slice();
@@ -198,6 +202,8 @@ function deleteSelected() {
 function refreshAreaPanels() {
   if (typeof renderAreasPanel === "function") renderAreasPanel();
   if (typeof renderFocusPanel === "function") renderFocusPanel();
+  renderAreaDrawPanel();
+  AreaTools.renderBar();
 }
 
 const COMMON_TAG_KEYS = [
@@ -209,9 +215,9 @@ function renderInspector() {
   const panel = $("#inspector");
   const body = $("#inspBody");
 
-  // Only ever show the panel in the Select tool - in every other tool it
+  // Only show the panel in tools that work on a selection - in the others it
   // would sit on top of the canvas and swallow clicks meant for the map.
-  if (State.tool !== "select" || !State.selected.length) {
+  if (!AreaTools.usesInspector(State.tool) || !State.selected.length) {
     panel.hidden = true;
     return;
   }
@@ -497,57 +503,36 @@ function renderInspector() {
 /* ---------------- Areas sidebar: the drawing controls ---------------- */
 
 // Editor-only half of the Areas panel (the layer toggles above it are shared
-// with the simulation page and live in areas-ui.js). A level/type picker plus
-// one Draw button, rather than 20 entries in the Add menu - the two layers
-// have 5 and 15 members respectively, and a menu that long stops being a
-// menu.
+// with the simulation page and live in areas-ui.js). The tools themselves are
+// in the toolbar on the right (area-tools.js).
 function renderAreaDrawPanel() {
   const box = $("#areaDrawContainer");
   if (!box) return;
   box.innerHTML = "";
-
-  const kindSel = el("select", {
-    onchange: () => { AreaDrawChoice.kind = kindSel.value; renderAreaDrawPanel(); },
-  },
-    el("option", { value: "jurisdiction", selected: AreaDrawChoice.kind === "jurisdiction" ? "selected" : null }, "Jurisdiction"),
-    el("option", { value: "zone", selected: AreaDrawChoice.kind === "zone" ? "selected" : null }, "Land-use zone"));
-
-  const isJur = AreaDrawChoice.kind === "jurisdiction";
-  const whichSel = el("select", {
-    // Re-render rather than just recording the choice: the Draw button's
-    // data-tool is baked in at render time, so without this the button would
-    // still arm the PREVIOUS level/type after you change this dropdown -
-    // pick "Industrial" and get a Residential zone.
-    onchange: () => {
-      if (isJur) AreaDrawChoice.level = whichSel.value;
-      else AreaDrawChoice.zoneType = whichSel.value;
-      renderAreaDrawPanel();
-    },
-  }, ...(isJur
-    ? JURISDICTION_LEVELS.map(l => el("option", { value: l, selected: l === AreaDrawChoice.level ? "selected" : null }, JURISDICTION_LABEL[l]))
-    : ZONE_TYPES.map(t => el("option", { value: t, selected: t === AreaDrawChoice.zoneType ? "selected" : null }, zoneLabel(t)))));
-
-  box.append(
-    el("div", { class: "field" }, el("label", {}, "Draw new area"), kindSel),
-    el("div", { class: "field" }, el("label", {}, isJur ? "Level" : "Type"), whichSel),
-    el("button", {
-      // data-tool so setTool's own "highlight the active tool button" pass
-      // finds it, exactly like the fixed toolbar buttons - the value is the
-      // composed tool name this button enters.
-      class: "tool-btn area-draw-btn",
-      "data-tool": `addArea:${AreaDrawChoice.kind}:${isJur ? AreaDrawChoice.level : AreaDrawChoice.zoneType}`,
-      onclick: (e) => setTool(e.currentTarget.dataset.tool),
-    }, "✏ Draw boundary"),
-    el("div", { class: "area-hint" },
-      isJur
-        ? "Click points to trace the boundary, double-click or Enter to close it. Every building, road and amenity inside immediately inherits this level of its address."
-        : "Click points to trace the boundary, double-click or Enter to close it. Zones only classify land use - they never affect addresses."),
-  );
+  box.append(el("button", { class: "tool-btn", "data-tool": "areaDraw", onclick: () => setTool("areaDraw") }, "✏ Draw an area"));
+  box.append(el("div", { class: "area-hint" }, "Extend, erase, reshape, move and merge are in the toolbar on the right."));
+  const pairs = overlappingAreaPairs();
+  if (pairs.length) {
+    box.append(el("button", {
+      title: "Drawn before areas cut each other: " + pairs.map(p => p.map(areaDisplayName).join(" / ")).join(", "),
+      onclick: () => {
+        tidyOverlaps();
+        refreshAreaPanels();
+        toast("Overlaps fixed: the area drawn later kept the ground");
+      },
+    }, `🧩 Fix ${pairs.length} old overlap${pairs.length === 1 ? "" : "s"}`));
+  }
 }
 
-const AreaDrawChoice = { kind: "jurisdiction", level: "locality", zoneType: "residential" };
-
 function renderAreaInspector(area, body) {
+  if (area.isDefault) {
+    body.append(el("div", { class: "readonly" }, area.kind === "zone"
+      ? "The default zone: every bit of the map no other zone covers. Draw a zone on it and that ground is cut out; erase or delete a zone and its ground comes back here."
+      : `Every part of a city that no ${area.level} covers yet. Draw a ${area.level} on it and that ground is cut out. It is not used in addresses.`));
+    body.append(renderAreaReadout(area));
+    if (area.kind === "jurisdiction") body.append(renderAreaFocusSection(area));
+    return;
+  }
   body.append(el("div", { class: "field" }, el("label", {}, "Name"), (() => {
     const input = el("input", { type: "text", value: area.name || "", placeholder: `e.g. ${area.kind === "jurisdiction" ? "Sector 14" : "Old Industrial Belt"}` });
     input.addEventListener("change", () => {
@@ -582,6 +567,21 @@ function renderAreaInspector(area, body) {
   }
 
   body.append(renderAreaReadout(area));
+
+  body.append(el("div", { class: "section-title" }, "Ground"));
+  body.append(el("div", { class: "area-ground-btns" }, ...[["areaExtend", "Extend"], ["areaErase", "Erase part"], ["areaReshape", "Reshape"], ["move", "Move"]]
+    .map(([tool, label]) => el("button", { onclick: () => setTool(tool) }, label))));
+  if (area.parts.length > 1) {
+    body.append(el("button", {
+      title: "Each separate part becomes an area of its own, with the same name and type",
+      onclick: () => {
+        const made = splitAreaParts(area);
+        refreshAreaPanels();
+        setSelection(made.map(a => ({ type: "area", id: a.id })));
+        toast(`Split into ${made.length} areas`);
+      },
+    }, `Split its ${area.parts.length} separate parts`));
+  }
 
   if (area.kind === "jurisdiction") {
     body.append(renderAreaFocusSection(area));
@@ -844,7 +844,7 @@ function renderAmenityAreaSection(amenity) {
   const assignedIds = new Set(policed.map(a => a.id));
   const containing = new Set(chain.map(a => a.id));
   const options = Array.from(State.areas.values())
-    .filter(a => a.kind === "jurisdiction" && !assignedIds.has(a.id))
+    .filter(a => a.kind === "jurisdiction" && !a.isDefault && !assignedIds.has(a.id))
     .sort((a, b) => (containing.has(b.id) - containing.has(a.id))
       || JURISDICTION_RANK[b.level] - JURISDICTION_RANK[a.level]
       || areaDisplayName(a).localeCompare(areaDisplayName(b)));
@@ -919,12 +919,29 @@ function laneAndSpeedFields(way) {
   return wrap;
 }
 
+// Two or more areas selected, nothing else: join them.
+function renderAreaMergePanel(areas, body) {
+  for (const a of areas) {
+    body.append(el("div", { class: "area-station-row" },
+      el("span", { class: "area-swatch", style: `background:${areaStyle(a).fill || "transparent"};border-color:${areaStyle(a).stroke}` }),
+      el("span", { class: "area-station-name" }, areaInspectorTitle(a))));
+  }
+  const problem = mergeProblem(areas);
+  if (problem) { body.append(el("div", { class: "readonly" }, problem + ".")); return; }
+  const keep = el("select", {}, ...areas.map(a => el("option", { value: a.id }, areaInspectorTitle(a))));
+  body.append(el("div", { class: "field" }, el("label", {}, "Keep the name and type of"), keep));
+  body.append(el("button", { class: "area-merge-btn", onclick: () => AreaTools.mergeSelection(keep.value) }, `Merge these ${areas.length}`));
+}
+
 function renderBulkInspector(items) {
   const panel = $("#inspector");
   const body = $("#inspBody");
   panel.hidden = false;
   $("#inspTitle").textContent = `${items.length} items selected`;
   body.innerHTML = "";
+
+  const areas = items.filter(i => i.type === "area").map(i => State.areas.get(i.id)).filter(Boolean);
+  if (areas.length === items.length) { renderAreaMergePanel(areas, body); return; }
 
   const wayCount = items.filter(i => i.type === "way").length;
   const nodeCount = items.filter(i => i.type === "node").length;
@@ -2310,41 +2327,25 @@ const TOOL_HINTS = {
   addAmenity: "Add Amenity: click to place a point amenity, then set its type/icon/fleet in the inspector.",
   delBuilding: "Delete Building: click a building to remove it.",
   delAmenity: "Delete Amenity: click an amenity to remove it.",
-  delArea: "Delete Area: click an area's boundary line to remove that jurisdiction/zone. The features inside it are untouched - they just stop being addressed by it.",
-};
-
-// One hint for every addArea:* tool, keyed by the kind - the level/zone type
-// is appended by setTool's lookup below.
-const AREA_TOOL_HINTS = {
-  jurisdiction: "Draw Jurisdiction: click to place boundary points, double-click / Enter to close (needs at least 3), Esc to cancel. Every building inside inherits this level of the address.",
-  zone: "Draw Zone: click to place boundary points, double-click / Enter to close (needs at least 3), Esc to cancel. Zones classify land use and may overlap the jurisdiction layer freely.",
+  delArea: "Delete Area: click inside a zone or jurisdiction to remove it. The features inside it are untouched.",
 };
 
 function setTool(tool) {
+  // Merge with two or more areas already picked just merges them.
+  if (tool === "areaMerge" && AreaTools.mergeSelection()) return;
   if (State.drawingWay) cancelRoadDrawing();
   if (State.drawingBuilding) cancelBuildingDrawing();
-  if (State.drawingArea) cancelAreaDrawing();
   State.tool = tool;
   State.drag = null;
   document.querySelectorAll(".tool-btn").forEach(b => b.classList.toggle("active", b.dataset.tool === tool));
   canvas.className = "tool-" + tool;
-  $("#hint").textContent = TOOL_HINTS[tool]
-    || (tool.startsWith("addArea:") ? AREA_TOOL_HINTS[tool.split(":")[1]] : "")
-    || "";
+  $("#hint").textContent = TOOL_HINTS[tool] || "";
   const activeBtn = $(`.tool-btn[data-tool="${tool}"]`);
   $("#statTool").textContent = "Tool: " + (activeBtn ? activeBtn.textContent.trim() : tool);
   if (tool === "addRoadLine") startRoadDrawing("line");
   else if (tool === "addRoadSpline") startRoadDrawing("spline");
   else if (tool === "addBuilding") startBuildingDrawing();
-  // The area tools carry which layer they draw into in the tool name itself
-  // ("addArea:jurisdiction:city" / "addArea:zone:industrial") rather than in
-  // a separate mode variable - that keeps the toolbar buttons plain
-  // data-tool entries like every other tool, and setTool stays the single
-  // place a tool is entered.
-  else if (tool.startsWith("addArea:")) {
-    const [, kind, which] = tool.split(":");
-    startAreaDrawing(kind, which);
-  }
+  AreaTools.enter(tool); // also leaves the previous area tool
   renderInspector();
   markDirty();
 }
@@ -2364,7 +2365,12 @@ canvas.addEventListener("mousedown", (e) => {
     return;
   }
 
-  if (State.tool === "select") {
+  if (AreaTools.down(world, sx, sy, e)) return;
+
+  if (State.tool === "select" || State.tool === "move") {
+    // A selected area is picked up from anywhere inside it.
+    if (State.tool === "move" && !e.shiftKey && State.selected.length === 1 && primarySelection().type === "area"
+      && areaContains(State.areas.get(primarySelection().id), world) && AreaTools.beginMove(world)) return;
     // rotate handle has priority when exactly one way is selected
     const primary = primarySelection();
     if (State.selected.length === 1 && primary.type === "way") {
@@ -2433,10 +2439,9 @@ canvas.addEventListener("mousedown", (e) => {
     const hitId = nid || aid || wid || bid || areaId;
 
     if (hitType === "area") {
-      // Areas are selected for inspection, never dragged: reshaping a
-      // boundary by accident while panning around would silently re-address
-      // everything inside it. Redraw the boundary by deleting and drawing
-      // again instead.
+      // Select never drags an area: shifting a boundary by accident would
+      // silently re-address everything inside it. That is what Move is for.
+      if (State.tool === "move" && !e.shiftKey && AreaTools.beginMove(world, hitId)) return;
       if (e.shiftKey) toggleInSelection("area", hitId);
       else setSelection([{ type: "area", id: hitId }]);
       return;
@@ -2481,7 +2486,7 @@ canvas.addEventListener("mousedown", (e) => {
         // translateSelected's building/amenity branches above).
         State.drag = { type: "group", last: world };
         canvas.classList.add("dragging");
-      } else if (State.roadMoveMode) {
+      } else if (State.roadMoveMode || State.tool === "move") {
         // "Move whole road" armed from the inspector (see renderInspector's
         // way branch) - drag this road's body to translate every one of its
         // points as a rigid whole instead of reshaping it. Reuses the exact
@@ -2513,6 +2518,8 @@ canvas.addEventListener("mousedown", (e) => {
       }
       return;
     }
+
+    if (State.tool === "move" && !e.shiftKey && AreaTools.beginMove(world)) return;
 
     // empty space: start a rubber-band selection rectangle
     if (!e.shiftKey) clearSelection();
@@ -2697,15 +2704,10 @@ canvas.addEventListener("mousedown", (e) => {
     return;
   }
 
-  if (State.tool.startsWith("addArea:")) {
-    addAreaVertex(world);
-    return;
-  }
-
   if (State.tool === "delArea") {
-    const aid = findAreaAt(world, 12);
+    const aid = findAreaAt(world, 12) || AreaTools.pick(world);
     if (aid) { deleteArea(aid); refreshAreaPanels(); }
-    else toast("Click an area boundary line to delete it");
+    else toast("Click inside an area to delete it");
     return;
   }
 
@@ -2733,6 +2735,8 @@ canvas.addEventListener("mousemove", (e) => {
     markDirty();
     return;
   }
+
+  if (AreaTools.move(world, e)) return;
 
   if (State.drag) {
     if (State.drag.type === "node") {
@@ -2782,7 +2786,7 @@ canvas.addEventListener("mousemove", (e) => {
     return;
   }
 
-  if (State.drawingWay || State.drawingBuilding || State.drawingArea) {
+  if (State.drawingWay || State.drawingBuilding) {
     State.ghostPoint = world;
     markDirty();
   }
@@ -2857,6 +2861,7 @@ function trySnapDraggedNode(nodeId) {
 
 window.addEventListener("mouseup", () => {
   if (isPanning) { isPanning = false; panLast = null; canvas.classList.remove("dragging"); }
+  AreaTools.up();
   if (State.drag) {
     if (State.drag.type === "rubberband") {
       finalizeRubberBand(State.drag);
@@ -2947,7 +2952,12 @@ function translateSelected(dx, dy) {
 function finalizeRubberBand(drag) {
   const screenW = Math.abs(drag.curScreen.x - drag.startScreen.x);
   const screenH = Math.abs(drag.curScreen.y - drag.startScreen.y);
-  if (screenW < 4 && screenH < 4) return; // treat as a plain click, not a drag
+  if (screenW < 4 && screenH < 4) { // a plain click on open ground, not a drag: the area it belongs to
+    const id = AreaTools.pick(screenToWorld(drag.startScreen.x, drag.startScreen.y));
+    if (id && drag.additive) toggleInSelection("area", id);
+    else if (id) setSelection([{ type: "area", id }]);
+    return;
+  }
 
   // map the screen rectangle's corners into world space (handles rotation)
   // and use their bounding box - a superset of the exact rotated rectangle,
@@ -2996,20 +3006,19 @@ function finalizeRubberBand(drag) {
 canvas.addEventListener("dblclick", (e) => {
   if (State.drawingWay) { e.preventDefault(); finishRoadDrawing(); }
   else if (State.drawingBuilding) { e.preventDefault(); finishBuildingDrawing(); }
-  else if (State.drawingArea) { e.preventDefault(); finishAreaDrawing(); refreshAreaPanels(); }
+  else if (State.drawingArea) { e.preventDefault(); if (State.drawingArea.points.length) AreaTools.finish(); }
 });
 
 window.addEventListener("keydown", (e) => {
   const tag = (e.target && e.target.tagName) || "";
   if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
 
+  if (AreaTools.key(e)) { e.preventDefault(); return; }
   if (e.key === "Enter" && State.drawingWay) { finishRoadDrawing(); return; }
   if (e.key === "Enter" && State.drawingBuilding) { finishBuildingDrawing(); return; }
-  if (e.key === "Enter" && State.drawingArea) { finishAreaDrawing(); refreshAreaPanels(); return; }
   if (e.key === "Escape") {
     if (State.drawingWay) { cancelRoadDrawing(); setTool("select"); }
     else if (State.drawingBuilding) { cancelBuildingDrawing(); setTool("select"); }
-    else if (State.drawingArea) { cancelAreaDrawing(); setTool("select"); }
     else clearSelection();
     return;
   }
@@ -3146,6 +3155,7 @@ async function boot() {
   renderSelectionFilters();
   initAreasUI();
   renderAreaDrawPanel();
+  AreaTools.init();
   setTool("pan");
 
   let autosaved = null;
