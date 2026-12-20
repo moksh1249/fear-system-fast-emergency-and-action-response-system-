@@ -13,10 +13,16 @@
 //                   vehicles drove through it. float32, laid out as described
 //                   in summary.json.
 //   summary.json    run totals and the layout of heat.bin.
+//   open-trips.csv  every few minutes, with a heat.bin and summary.json of
+//                   that moment ("checkpoint": true): the trips not finished
+//                   yet, as in trips.csv. Should the computer go down, the
+//                   day up to then can still be reported (reports/partial.py).
+//                   Gone once the run has ended properly.
 //
 // Nothing here changes how vehicles drive.
 
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <string>
 #include <unordered_map>
@@ -43,7 +49,7 @@ public:
         trips_ = std::fopen((dir + "/trips.csv").c_str(), "wb");
         series_ = std::fopen((dir + "/timeseries.csv").c_str(), "wb");
         if (!trips_ || !series_) throw std::runtime_error("cannot write the report to " + dir);
-        std::fputs("id,type,purpose,personId,dueSec,departSec,arriveSec,status,distanceM,freeFlowSec,crawlSec,stoppedSec,redWaitSec,stops,responseSec,urgency\n", trips_);
+        std::fputs(TRIP_COLUMNS, trips_);
         std::fputs("t,onRoad,waitingToLeave,avgSpeedKmh,crawling,stopped,completed,emergencyOnRoad\n", series_);
     }
     ~DayRecorder() { if (trips_) std::fclose(trips_); if (series_) std::fclose(series_); }
@@ -102,22 +108,45 @@ public:
 
     // status: done, unfinished (still driving at the end), notStarted (never
     // got onto the road), noRoute.
-    void trip(const TripSpec& t, const Vehicle* v, const char* status, double arriveSec) {
+    void trip(const TripSpec& t, const Vehicle* v, const char* status, double arriveSec) { write(trips_, t, v, status, arriveSec); }
+
+    // The report as it stands. `rest` is called with a function to record each
+    // trip not finished yet: at a checkpoint they go into a file of their own.
+    template <class Rest>
+    void finish(double simClock, const std::string& signalMode, const std::string& extraJson, bool checkpoint, const Rest& rest) {
+        namespace fs = std::filesystem;
+        std::error_code ec;
+        std::FILE* out = checkpoint ? std::fopen((dir_ + "/open-trips.tmp").c_str(), "wb") : trips_;
+        if (!out) return;
+        if (checkpoint) std::fputs(TRIP_COLUMNS, out);
+        rest([&](const TripSpec& t, const Vehicle* v, const char* status) { write(out, t, v, status, -1.0); });
+        std::fflush(trips_);
+        if (checkpoint) std::fclose(out);
+        writeHeat(simClock, signalMode, extraJson + (checkpoint ? ",\"checkpoint\":true" : ""));
+        if (checkpoint) fs::rename(dir_ + "/open-trips.tmp", dir_ + "/open-trips.csv", ec);
+        else fs::remove(dir_ + "/open-trips.csv", ec);
+        for (const char* name : {"/heat.bin", "/summary.json"}) fs::rename(dir_ + name + ".tmp", dir_ + name, ec);
+    }
+
+private:
+    static constexpr const char* TRIP_COLUMNS =
+        "id,type,purpose,personId,dueSec,departSec,arriveSec,status,distanceM,freeFlowSec,crawlSec,stoppedSec,redWaitSec,stops,responseSec,urgency\n";
+
+    void write(std::FILE* out, const TripSpec& t, const Vehicle* v, const char* status, double arriveSec) {
         const TripRecord r = v ? v->rec : TripRecord{};
         double response = (v && v->emergency && v->incidentArrivalTime >= 0) ? v->incidentArrivalTime - v->dispatchTime : -1.0;
-        std::fprintf(trips_, "%d,%s,%s,%d,%.1f,%.1f,%.1f,%s,%.0f,%.1f,%.1f,%.1f,%.1f,%d,%.1f,%d\n", t.id, t.vehicleType.c_str(),
+        std::fprintf(out, "%d,%s,%s,%d,%.1f,%.1f,%.1f,%s,%.0f,%.1f,%.1f,%.1f,%.1f,%d,%.1f,%d\n", t.id, t.vehicleType.c_str(),
                      t.purpose.empty() ? "trip" : t.purpose.c_str(), t.personId, t.departSec,
                      v ? v->spawnSimTime : -1.0, arriveSec, status, r.distM, r.freeFlowSec, r.crawlSec, r.stoppedSec,
                      r.redWaitSec, r.stops, response, t.emergency ? NcoController::urgencyOf(t.id) : 0);
     }
 
-    void finish(double simClock, const std::string& signalMode, const std::string& extraJson) {
-        std::fflush(trips_);
-        std::ofstream bin(dir_ + "/heat.bin", std::ios::binary);
+    void writeHeat(double simClock, const std::string& signalMode, const std::string& extraJson) {
+        std::ofstream bin(dir_ + "/heat.bin.tmp", std::ios::binary);
         bin.write(reinterpret_cast<const char*>(wayHeat_.data()), (std::streamsize)(wayHeat_.size() * sizeof(float)));
         bin.write(reinterpret_cast<const char*>(jctHeat_.data()), (std::streamsize)(jctHeat_.size() * sizeof(float)));
         bin.write(reinterpret_cast<const char*>(jctFlow_.data()), (std::streamsize)(jctFlow_.size() * sizeof(float)));
-        std::ofstream js(dir_ + "/summary.json");
+        std::ofstream js(dir_ + "/summary.json.tmp");
         js << "{\"signalMode\":\"" << signalMode << "\",\"simSeconds\":" << simClock << ",\"binSec\":" << BIN_SEC
            << ",\"bins\":" << bins_ << extraJson << ",\"heat\":{\"ways\":[";
         for (size_t i = 0; i < ways_.size(); ++i) js << (i ? "," : "") << "\"" << ways_[i] << "\"";
@@ -133,7 +162,6 @@ public:
         js << "],\"layout\":\"float32: ways x bins x wayValues, then junctions x bins (queuing vehicle-seconds), then junctions x bins (vehicles through)\"}}\n";
     }
 
-private:
     const RoadGraph& rg_;
     std::string dir_;
     int bins_ = 1;

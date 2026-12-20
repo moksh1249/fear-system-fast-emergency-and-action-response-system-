@@ -258,7 +258,7 @@ struct RoadGraph {
     // edge's freeFlowSpeedMps and is nudged every tick by sim_engine.cpp's
     // main loop toward the average speed of whatever's actually on it right now
     // (see that update site's own comment). Feeds vehicles.hpp's
-    // liveWeightedRoute so a vehicle's periodic reroute ("the CH path is a
+    // LiveRouter so a vehicle's periodic reroute ("the CH path is a
     // suggestion" - see Vehicle::destNodeId/nextRerouteAt) actually reacts
     // to live congestion instead of the same static weights the one-time CH
     // query already used.
@@ -637,6 +637,7 @@ struct JPath {
     static constexpr int N = 13;
     double x[N] = {}, y[N] = {}, s[N] = {};
     double len = 0.5;
+    double x0 = 0, x1 = 0, y0 = 0, y1 = 0; // the box around it
     Pose at(double d) const {
         int i = 0;
         while (i < N - 2 && s[i + 1] < d) ++i;
@@ -665,6 +666,8 @@ static JPath buildPath(const RoadGraph& rg, const JunctionEdge& je, double latIn
         p.s[i] = i ? p.s[i - 1] + std::max(1e-4, std::hypot(p.x[i] - p.x[i - 1], p.y[i] - p.y[i - 1])) : 0.0;
     }
     p.len = p.s[JPath::N - 1];
+    p.x0 = *std::min_element(p.x, p.x + JPath::N); p.x1 = *std::max_element(p.x, p.x + JPath::N);
+    p.y0 = *std::min_element(p.y, p.y + JPath::N); p.y1 = *std::max_element(p.y, p.y + JPath::N);
     return p;
 }
 

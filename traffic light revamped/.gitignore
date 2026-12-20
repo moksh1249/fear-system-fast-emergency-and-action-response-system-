@@ -8,3 +8,6 @@ __pycache__/
 # Amenity icon images uploaded from the editor's Icon section (see
 # serve.py's /api/upload-icon) - local editor state, not source.
 icons/
+
+# The day of trips planned for the simulation page (see serve.py's prepare_sim_day).
+maps/vehicles/day/

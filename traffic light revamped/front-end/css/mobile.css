@@ -40,6 +40,7 @@ html.mobile #topbar > #mobileAlert:not([hidden]),
 html.mobile #topbar > #mobileNotice:not([hidden]){ display: block; }
 
 html.mobile .topbar-search{
+  flex: none; /* the bar is a column here: no width to share out */
   position: relative;
   align-items: center;
   gap: 8px;

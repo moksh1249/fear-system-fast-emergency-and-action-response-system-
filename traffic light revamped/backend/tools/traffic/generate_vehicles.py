@@ -685,7 +685,7 @@ def generate_day(map_data, city, max_vehicles, seed, commute_share, incidents_pe
     all_depots = {}
     for etype in EMERGENCY_TYPES:
         for d in depots[etype]:
-            all_depots.setdefault(d["id"], {k: d[k] for k in ("id", "name", "x", "y", "nodeId")})
+            all_depots.setdefault(d["id"], {**{k: d[k] for k in ("id", "name", "x", "y", "nodeId")}, "types": []})["types"].append(etype)
     meta = {
         "generatedAt": datetime.now(timezone.utc).isoformat(),
         "seed": seed,

@@ -48,7 +48,9 @@ public:
 
     TrafficModel(const RoadGraph& rg, std::vector<Vehicle>& vehicles, ThreadTeam& team)
         : rg_(rg), vs_(vehicles), team_(team), onChain_(rg.chainEdges.size()), onJctEdge_(rg.junctionEdges.size()),
-          inJct_(rg.junctions.size()), nearJct_(rg.junctions.size()) {}
+          inJct_(rg.junctions.size()), nearJct_(rg.junctions.size()) {
+        for (const ChainEdge& e : rg.chainEdges) roads_.push_back({e.lengthM, e.freeFlowSpeedMps, e.endSpeedMps, e.crossable ? e.reverse : -1, e.prevChain});
+    }
 
     long long redEntries = 0; // must stay 0: somebody drove into a junction on red
     std::atomic<long long> laneChanges{0}, overtakes{0}, oncomingOvertakes{0};
@@ -68,12 +70,14 @@ public:
             auto& list = s.isJunction ? onJctEdge_[s.edgeIndex] : onChain_[s.edgeIndex];
             if (list.empty()) (s.isJunction ? usedJctEdge_ : usedChain_).push_back(s.edgeIndex);
             list.push_back(i);
+            if (!v.inCrossing) continue;
             for (auto& c : v.cross) {
                 if (!c.valid) continue;
                 if (c.prog - v.length >= c.path.len) { c.valid = false; continue; } // tail has left too
                 if (inJct_[c.junction].empty()) usedJct_.push_back(c.junction);
                 inJct_[c.junction].push_back(i);
             }
+            v.inCrossing = v.cross[0].valid || v.cross[1].valid;
         }
     }
 
@@ -192,7 +196,7 @@ public:
         v.speed = std::max(0.0, v.speed + v.accel * dt);
         double ds = v.speed * dt;
         v.distAlongEdge += ds;
-        for (auto& c : v.cross) c.prog += ds;
+        if (v.inCrossing) for (auto& c : v.cross) c.prog += ds;
         double held = v.speed < 2.0 ? (v.redAhead ? 0.4 : 1.0) : 0.0; // everyone expects to wait at a red light
         v.frustration += dt * (held > 0 ? held / (15.0 + 60.0 * v.driver.calmness) : -1.0 / 12.0);
         v.frustration = std::max(0.0, std::min(1.0, v.frustration));
@@ -228,9 +232,11 @@ public:
         const JunctionEdge& je = rg_.junctionEdges[v.route[step].edgeIndex];
         v.cross[1] = v.cross[0];
         Crossing& c = v.cross[0];
+        v.inCrossing = true;
         c.valid = true; c.idx = step; c.junction = je.junctionIdx; c.edge = v.route[step].edgeIndex;
         c.latIn = latIn; c.latOut = latOut; c.prog = prog; c.enteredAt = now;
         c.path = buildPath(rg_, je, latIn, latOut);
+        v.placedDist = -1.0;
         v.route[step].length = c.path.len;
         v.admitted = false; v.arrivalAtStopLineTime = -1;
         v.overtaking = false;
@@ -260,6 +266,8 @@ public:
     // Front, rear and centre in map coordinates. The body spans the two
     // bumpers, so long vehicles cut through a turn the way real ones do.
     void place(Vehicle& v) const {
+        if (v.placedDist == v.distAlongEdge && v.placedLat == v.lat && v.placedIdx == v.routeIdx && !v.externallyTracked) return; // has not moved
+        v.placedDist = v.distAlongEdge; v.placedLat = v.lat; v.placedIdx = v.routeIdx;
         Pose f = pointBehindFront(v, 0), r = pointBehindFront(v, v.length);
         v.fx = f.x; v.fy = f.y; v.rx = r.x; v.ry = r.y;
         v.cx = (f.x + r.x) / 2; v.cy = (f.y + r.y) / 2;
@@ -317,6 +325,10 @@ private:
     std::vector<Before> before_;
     std::vector<std::vector<int>> onChain_, onJctEdge_, inJct_, nearJct_;
     std::vector<int> usedChain_, usedJctEdge_, usedJct_, usedNear_;
+    // What every driver looks up about the roads ahead, packed closely:
+    // ChainEdge itself is large and this is read millions of times a second.
+    struct Road { double length, speed, endSpeed; int meeting /* the other direction, if a driver may cross into it */, before; };
+    std::vector<Road> roads_;
 
     // What one driver currently sees. Distances are from their front bumper,
     // forwards positive.
@@ -332,7 +344,7 @@ private:
 
     // A vehicle already inside a junction has passed its light.
     static Light lightFor(const Vehicle& v, const JunctionEdge& je, double now, const LightFn& light) {
-        return v.cross[0].valid && v.cross[0].junction == je.junctionIdx ? Light::None : light(je, now);
+        return v.inCrossing && v.cross[0].valid && v.cross[0].junction == je.junctionIdx ? Light::None : light(je, now);
     }
     // How far a wedged driver has given up on normal clearance, 0..1. Grows
     // from 8 s to a minute: inching past is what ends a standoff on the road.
@@ -365,11 +377,11 @@ private:
         double s = v.distAlongEdge - back;
         while (s < 0 && idx > 0) { --idx; s += v.route[idx].length; }
         const RouteStep& st = v.route[idx];
-        for (auto& c : v.cross)
+        if (v.inCrossing) for (auto& c : v.cross)
             if (c.valid && c.idx == idx && st.isJunction) return c.path.at(s);
         if (st.isJunction) return buildPath(rg_, rg_.junctionEdges[st.edgeIndex], 0, 0).at(s);
         double lat = v.lat;
-        for (auto& c : v.cross) if (c.valid && idx < c.idx) lat = c.latIn; // still on the road before that junction
+        if (v.inCrossing) for (auto& c : v.cross) if (c.valid && idx < c.idx) lat = c.latIn; // still on the road before that junction
         return chainPose(rg_, rg_.chainEdges[st.edgeIndex], s, lat);
     }
 
@@ -409,7 +421,11 @@ private:
         if (v.nodeDist < PLAN_M) {
             if (!v.admitted) v.planOut = chooseExit(v, je);
             double latIn = v.route[v.routeIdx].isJunction ? 0.0 : v.lat;
-            v.plan = buildPath(rg_, je, latIn, v.planOut);
+            const int edge = v.route[v.nextJ].edgeIndex;
+            if (v.planEdge != edge || v.planLatIn != latIn || v.planLatOut != v.planOut) { // standing still, the path stays the same
+                v.plan = buildPath(rg_, je, latIn, v.planOut);
+                v.planEdge = edge; v.planLatIn = latIn; v.planLatOut = v.planOut;
+            }
         }
         double ag = eagerness(v), turn = std::max(0.15, std::fabs(je.turnRad));
         double radius = (v.nodeDist < PLAN_M ? v.plan.len : std::max(4.0, je.lengthM)) / turn;
@@ -426,7 +442,7 @@ private:
     void perceive(int vi) {
         seen_.clear();
         const Vehicle& v = vs_[vi];
-        const double range = v.driver.visionRangeM, cosCone = std::cos(v.driver.visionHalfAngle);
+        const double range = v.driver.visionRangeM, cosCone = v.driver.visionCos;
         auto visible = [&](double front, double rear, double side) {
             if (rear > range) return false;
             if (rear < 8.0) return true;
@@ -438,7 +454,7 @@ private:
             const RouteStep& s = v.route[k];
             if (s.isJunction) {
                 const Crossing* mine = nullptr;
-                for (auto& c : v.cross) if (c.valid && c.idx == k) mine = &c;
+                if (v.inCrossing) for (auto& c : v.cross) if (c.valid && c.idx == k) mine = &c;
                 double in = mine ? mine->latIn : myLat, out = mine ? mine->latOut : (k == v.nextJ ? v.planOut : 0.0);
                 for (int o : onJctEdge_[s.edgeIndex]) {
                     if (o == vi) continue;
@@ -459,13 +475,14 @@ private:
                     if (!visible(front, front - w.length, side)) continue;
                     seen_.push_back({o, front, front - w.length, v.lat + side, w.speed, sameRoad, false});
                 }
-                const ChainEdge& e = rg_.chainEdges[s.edgeIndex];
-                if (e.crossable && e.reverse >= 0 && sameRoad) {
-                    for (int o : onChain_[e.reverse]) { // meeting traffic
+                const int meeting = roads_[s.edgeIndex].meeting;
+                if (meeting >= 0 && sameRoad && !onChain_[meeting].empty()) {
+                    const ChainEdge &e = rg_.chainEdges[s.edgeIndex], &other = rg_.chainEdges[meeting];
+                    for (int o : onChain_[meeting]) { // meeting traffic
                         const Vehicle& w = vs_[o];
                         double front = base + s.length - w.distAlongEdge; // their front bumper
                         if (front < -v.length || front > range * 2) continue;
-                        double lat = -(rg_.chainEdges[e.reverse].carriagewayCenterOffsetM + before_[o].lat) - e.carriagewayCenterOffsetM;
+                        double lat = -(other.carriagewayCenterOffsetM + before_[o].lat) - e.carriagewayCenterOffsetM;
                         seen_.push_back({o, front, front, lat, w.speed, true, true});
                     }
                 }
@@ -473,10 +490,10 @@ private:
             base += s.length;
         }
         if (v.route[v.routeIdx].isJunction) return;
-        int e = rg_.chainEdges[v.route[v.routeIdx].edgeIndex].prevChain;
+        int e = roads_[v.route[v.routeIdx].edgeIndex].before;
         double back = -v.distAlongEdge;
-        for (int guard = 0; e >= 0 && back > -60 && guard < 12; e = rg_.chainEdges[e].prevChain, ++guard) {
-            back -= rg_.chainEdges[e].lengthM;
+        for (int guard = 0; e >= 0 && back > -60 && guard < 12; e = roads_[e].before, ++guard) {
+            back -= roads_[e].length;
             for (int o : onChain_[e]) {
                 const Vehicle& w = vs_[o];
                 double front = back + w.distAlongEdge;
@@ -695,7 +712,7 @@ private:
         // Speed the driver would like, given limits, bends and turns ahead.
         auto limitOf = [&](const RouteStep& s) {
             if (s.isJunction) return 1e9;
-            return rg_.chainEdges[s.edgeIndex].freeFlowSpeedMps * v.driver.speedFactor * (v.emergency ? 1.3 : 1.0);
+            return roads_[s.edgeIndex].speed * v.driver.speedFactor * (v.emergency ? 1.3 : 1.0);
         };
         double want = v.maxSpeedMps;
         if (inJunction) {
@@ -708,7 +725,7 @@ private:
         auto slowFor = [&](double speed, double dist) { want = std::min(want, std::sqrt(speed * speed + 2 * 0.8 * m.b * std::max(0.0, dist))); };
         double dist = cur.length - v.distAlongEdge;
         for (size_t k = v.routeIdx; k + 1 < v.route.size() && dist < 80; ++k) {
-            if (!v.route[k].isJunction) slowFor(rg_.chainEdges[v.route[k].edgeIndex].endSpeedMps, dist);
+            if (!v.route[k].isJunction) slowFor(roads_[v.route[k].edgeIndex].endSpeed, dist);
             if (!v.route[k + 1].isJunction) slowFor(limitOf(v.route[k + 1]), dist);
             dist += v.route[k + 1].length;
         }
@@ -791,7 +808,7 @@ private:
                 obey(followAccel({m.a, m.b, m.T * 0.5, 0.6}, v.speed, gap, 0.7 * w.speed * std::max(0.0, std::cos(w.heading - v.heading))), Act::GivingWay);
             }
         };
-        for (auto& c : v.cross) if (c.valid && c.prog < c.path.len) scan(c.junction, c.edge, c.path, c.prog, c.enteredAt);
+        if (v.inCrossing) for (auto& c : v.cross) if (c.valid && c.prog < c.path.len) scan(c.junction, c.edge, c.path, c.prog, c.enteredAt);
         if (v.nextJ && v.admitted && v.nodeDist < 15)
             scan(rg_.junctionEdges[v.route[v.nextJ].edgeIndex].junctionIdx, v.route[v.nextJ].edgeIndex, v.plan, -v.nodeDist, now);
     }
@@ -808,6 +825,8 @@ private:
         // Stuck against somebody standing still, drivers inch past with less
         // and less clearance instead of waiting for ever.
         double reach = (v.width + w.width) / 2 * (1.0 - (w.speed < 1.0 ? squeeze(v, headOn) : 0.0)), best = 1e9;
+        if (std::min(w.fx, w.rx) - path.x1 > reach + 0.001 || path.x0 - std::max(w.fx, w.rx) > reach + 0.001
+            || std::min(w.fy, w.ry) - path.y1 > reach + 0.001 || path.y0 - std::max(w.fy, w.ry) > reach + 0.001) return best;
         for (int q = 0; q <= 4; ++q) {
             double px = w.fx + (w.rx - w.fx) * q / 4.0, py = w.fy + (w.ry - w.fy) * q / 4.0;
             for (int i = 0; i < JPath::N; ++i) {
@@ -948,6 +967,8 @@ private:
         Overlap r;
         double limit = reach + A.len + B.len;
         if (std::fabs(A.x[0] - B.x[0]) > limit || std::fabs(A.y[0] - B.y[0]) > limit) return r;
+        const double apart = reach + 0.001; // the curves' boxes are further apart than that: they cannot touch
+        if (A.x0 - B.x1 > apart || B.x0 - A.x1 > apart || A.y0 - B.y1 > apart || B.y0 - A.y1 > apart) return r;
         for (int i = 0; i < JPath::N; ++i)
             for (int k = 0; k + 1 < JPath::N; ++k) {
                 double ex = B.x[k + 1] - B.x[k], ey = B.y[k + 1] - B.y[k], l2 = std::max(1e-9, ex * ex + ey * ey);

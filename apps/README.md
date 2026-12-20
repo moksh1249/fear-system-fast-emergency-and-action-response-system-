@@ -24,9 +24,9 @@ Fresh demo data (stop the servers first): `../.venv/Scripts/python.exe -m backen
 
 ## One GUI, two modes
 
-The **Simulation | Realistic** switch at the top of the GUI's sidebar (same as the engine's "Vehicle source"):
+The **Simulation | Realistic** switch at the top of the GUI's sidebar:
 
-- **Simulation** - synthetic traffic from `vehicles.json`; the GUI's own Emergency Control dispatches simulated vehicles. Phone GPS is paused (phones are taken out of the engine).
+- **Simulation** - a simulated day of traffic, set up in the sidebar (trips, hours, city, signal mode, speed); the GUI's own Emergency Control dispatches simulated vehicles. Phone GPS is paused (phones are taken out of the engine).
 - **Realistic** - only real phones move: on-duty FEAR Command drivers, plus FEAR app users who share anonymous traffic. Incidents come from SOS / reports / the panel; dispatch goes to real phones.
 
 The traffic lights are simulated in both. In realistic mode an authorized emergency vehicle on an accepted task gets signal priority: the engine routes it and holds each signal on its route green ~10 s before it arrives.
@@ -41,7 +41,7 @@ Every signalised junction serves exactly one approach at a time - never two gree
 
 ## Adding an area to the map (super admin)
 
-GUI -> FEAR Command -> **Map** tab (signed in as `fear-admin`): upload an OpenStreetMap `.osm` export (openstreetmap.org -> Export). It runs the same processing as `osm_to_json.py` (roads split at junctions, junction groups, lane policy, buildings, amenities), turns OSM `traffic_signals` into working signals, merges it into `map_data.json` (backup kept), rebuilds the routing index and restarts the engine on the new map. The apps reload the map by themselves. Command line: `../.venv/Scripts/python.exe -m backend.map_import <file.osm>` (then Recalculate CH / restart the engine).
+GUI -> FEAR Command -> **Map** tab (signed in as `fear-admin`): upload an OpenStreetMap `.osm` export (openstreetmap.org -> Export). It runs the same processing as `osm_to_json.py` (roads split at junctions, junction groups, lane policy, buildings, amenities), turns OSM `traffic_signals` into working signals, merges it into `map_data.json` (backup kept), rebuilds the routing index and restarts the engine on the new map. The apps reload the map by themselves. Command line: `../.venv/Scripts/python.exe -m backend.tools.maps.map_import <file.osm>` (then Recalculate CH / restart the engine).
 
 ## Real GPS
 
@@ -165,7 +165,7 @@ Both apps have the permanent address `https://app.fearsystem.me` built in. Chang
 - **Scanning:** the phone tries both at once and uses whichever answers, so it works on mobile data with no USB cable. If neither answers, it also tries the server it already reaches.
 - **The permanent public address is `https://app.fearsystem.me`.** It is a named Cloudflare Tunnel called `fear-system` on the `fearsystem.me` domain. It stays the same across restarts, so a phone that joined over the internet keeps working. The backend starts it with the servers, and every QR carries it.
   - Its settings live in `~/.cloudflared/` (credentials, `fear-system.yml`) and `fear_backend/data/public_link.json`.
-  - To set it up again on another machine, or with another name: `python setup_permanent_link.py <host>` in `traffic light revamped/backend`. It opens the browser once, for the Cloudflare sign-in and Authorize.
+  - To set it up again on another machine, or with another name: `..\..\.venv\Scripts\python.exe tools\setup\setup_permanent_link.py <host>` in `traffic light revamped/backend`. It opens the browser once, for the Cloudflare sign-in and Authorize.
 - **Other desktops:** use `https://app.fearsystem.me/command/` from anywhere.
 - **Fallback:** if the permanent tunnel can't connect, the server falls back to a temporary `trycloudflare.com` link. That link changes on every restart.
 - **Turning it off:** Network -> Go public (off) turns the public address off until the next QR is made. Codes are single-use and valid for 30 minutes.

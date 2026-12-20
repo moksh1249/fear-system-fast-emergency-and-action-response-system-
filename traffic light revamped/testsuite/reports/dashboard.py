@@ -1,5 +1,5 @@
 """
-Writes dashboard.html for one test run: the three signal modes side by side.
+Writes dashboard.html for one test run: the signal modes side by side.
 
     python testsuite/reports/dashboard.py testsuite/results/<run>     # redraw from results.json
 
@@ -47,7 +47,8 @@ __BODY__</div>
 <script>
 const R = __DATA__;
 const MODES = Object.keys(R.modes);
-const SLOT = {}; ["default", "emergency", "density"].forEach((m, i) => SLOT[m] = `var(--series-${i + 1})`);
+const SLOT = {}; ["default", "emergency", "density", "nco"].forEach((m, i) => SLOT[m] = `var(--series-${i + 1})`);
+[["fear", 1], ["sumo", 2]].forEach(([e, i]) => SLOT[e] = `var(--engine-${i})`);
 const col = m => SLOT[m] || "var(--series-1)";
 const label = m => R.modes[m].label;
 const DAY0 = 5 * 3600;
@@ -210,6 +211,10 @@ BODY = r"""<header class="band">
 <p class="sub">Each panel compares the modes on one measure. Shorter bars are better unless the panel says otherwise.</p>
 <div class="grid" id="kpis"></div>
 
+<h2>How sure the differences are</h2>
+<p class="sub" id="surenote"></p>
+<div class="grid wide" id="sure"></div>
+
 <h2>Through the day</h2>
 <p class="sub">Five-minute averages from 05:00. Hover a chart (or focus it and use the arrow keys) to read every mode at that time.</p>
 <div class="grid wide" id="series"></div>
@@ -242,10 +247,11 @@ document.getElementById("title").textContent = `${tr.day ? `Day ${tr.day} of a s
 if (tr.day) { const a = el("a", { class: "btn", href: "../dashboard.html", text: "← All days" }); a.style.cssText = "display:inline-block;text-decoration:none;margin-bottom:10px"; document.getElementById("subtitle").before(a); }
 document.getElementById("subtitle").textContent = `Simulated ${st.day} of a day planned with ${R.demand.trips.toLocaleString()} trips by ${R.demand.people.toLocaleString()} people, replayed under each signal-control mode. Same trips, same drivers, same map in every mode; only the signals differ.`;
 const sets = document.getElementById("settings");
-[["Trips planned", R.demand.trips.toLocaleString()], ["Most on the road", st.maxVehicles ? st.maxVehicles.toLocaleString() : "no limit"], ["Area", st.city], ["Speed", st.speed === "max" ? "as fast as possible" : st.speed + "× real time"],
+[["Engine", { fear: "FEAR", sumo: "SUMO" }[st.engine] || "FEAR"], ["Trips planned", R.demand.trips.toLocaleString()], ["Most on the road", st.maxVehicles ? st.maxVehicles.toLocaleString() : "no limit"], ["Area", st.city], ["Speed", st.speed === "max" ? "as fast as possible" : st.speed + "× real time"],
  ["Simulated", st.simulatedHours < 1 ? fmt(st.simulatedHours * 60, 0) + " min" : fmt(st.simulatedHours) + " h"], ["Computer time", tr.wallMinutes < 1 ? "under a minute" : fmt(tr.wallMinutes, 0) + " min"], ["Emergencies", R.demand.incidents], ["Seed", st.seed]]
   .forEach(([k, v]) => { const s = el("span", { class: "chip" }, sets); s.append(k + " "); el("b", { text: String(v) }, s); });
-if (tr.failedModes.length) el("div", { class: "failed", text: "The engine failed in: " + tr.failedModes.join(", ") + ". See engine.log in that mode's folder." }, document.getElementById("failed"));
+if (st.stoppedEarly) el("div", { class: "failed", text: `This run was stopped before the day was over: of ${fmt(st.plannedHours)} hours planned, every mode had simulated at least ${st.day}. The figures cover that time only, and trips still on the road then count as not arrived.` }, document.getElementById("failed"));
+if (tr.failedModes.length) el("div", { class: "failed", text: "The simulation failed in: " + tr.failedModes.join(", ") + ". See engine.log in that mode's folder." }, document.getElementById("failed"));
 const lg = document.getElementById("legend");
 MODES.forEach(m => { const s = el("span", { class: "chip" }, lg); const k = el("span", { class: "key-box" }, s); k.style.background = col(m); s.append(label(m)); });
 
@@ -291,6 +297,31 @@ barCard("kpis", "Emergency response, slowest 10%", "min", "low", pick("emergency
 {
   const pc = R.pairedComparison;
   barCard("kpis", "Same trips, every mode", "min", "low", pc.avgTripMin, `Average trip time of the ${pc.trips.toLocaleString()} trips that arrived in all modes: a like-for-like comparison.`);
+}
+
+// ---- how sure ----
+const pText = p => p == null ? "too few" : p < 0.001 ? "<0.001" : p.toFixed(p < 0.1 ? 3 : 2);
+const signed = (v, d = 2) => v == null ? "–" : (Math.abs(v) < 0.5 / 10 ** d ? "" : v > 0 ? "+" : "−") + fmt(Math.abs(v), d);
+const clearCell = (v, better) => {
+  if (!v) return "–";
+  const good = better === "high" ? v.mean > 0 : v.mean < 0;
+  return v.p == null ? { text: "too few to say" } : v.p < 0.05 ? { text: good ? "better" : "worse", best: good } : { text: "not clear" };
+};
+{
+  const s = R.significance, note = document.getElementById("surenote"), box = document.getElementById("sure");
+  if (!s || !s.comparisons.length) {
+    note.textContent = s ? "Only one mode was simulated, so there is nothing to compare it with." : "This run was analysed before these figures were kept. Run testsuite/reports/analyze.py on it to add them.";
+  } else {
+    note.textContent = "Every mode drove the same trips and answered the same emergency calls, so they are compared pair by pair. p is the chance of a difference this big if two modes were really the same: below 0.05 it is marked better or worse. One simulated day is one sample; more days make this firmer.";
+    const same = s.sameTrips;
+    if (same.trips) tableCard("sure", "The same trips in every mode", `The ${same.trips.toLocaleString()} ordinary trips that arrived in all modes. Averages per trip.`, ["", ...MODES.map(label)],
+      s.measures.map(x => { const vals = MODES.map(m => same.modes[m][x.key]), f = v => fmt(v, 2), b = bestOf(vals, x.better, f); return [`${x.label}, ${x.unit}`, ...vals.map(v => ({ text: f(v), best: isBest(v, b, f) }))]; }));
+    s.comparisons.forEach(c => {
+      const e = c.emergency, rows = s.measures.filter(x => c.measures[x.key]).map(x => { const v = c.measures[x.key]; return [`${x.label}, ${x.unit}`, signed(v.mean), v.low == null ? "–" : `${signed(v.low)} to ${signed(v.high)}`, pText(v.p), clearCell(v, x.better)]; });
+      if (e) rows.unshift(["Emergency response, min", signed(e.mean), e.low == null ? "–" : `${signed(e.low)} to ${signed(e.high)}`, pText(e.p), clearCell(e, "low")]);
+      tableCard("sure", `${label(c.mode)} minus ${label(c.against)}`, `${e ? e.pairs + " emergency calls" : "No emergency calls"} and ${c.trips.toLocaleString()} ordinary trips that arrived in both.`, ["", "Difference", "95% range", "p", ""], rows);
+    });
+  }
 }
 
 // ---- through the day ----
@@ -384,7 +415,9 @@ MODES.forEach(m => {
   tableCard("demand", "What became of the trips", null, ["", ...MODES.map(label)],
     [["Arrived", ...t.map(x => x.arrived.toLocaleString())], ["Still driving at the end", ...t.map(x => x.stillDriving.toLocaleString())],
      ["Never got onto the road", ...t.map(x => x.neverLeft.toLocaleString())], ["No route", ...t.map(x => x.noRoute.toLocaleString())],
-     ["Vehicle-km driven", ...MODES.map(m => fmt(M[m].vehicleKm, 0))], ["Red lights run", ...MODES.map(m => fmt(M[m].engine.redEntries, 0))],
+     ["Vehicle-km driven", ...MODES.map(m => fmt(M[m].vehicleKm, 0))],
+     ...(MODES.some(m => M[m].engine.advised) ? [["Drivers advised to leave a road free (and who did)", ...MODES.map(m => M[m].engine.advised ? `${fmt(M[m].engine.advised, 0)} (${fmt(M[m].engine.followedAdvice, 0)})` : "–")], ["Times two emergencies needed one junction", ...MODES.map(m => M[m].engine.advised == null && !M[m].engine.emergencyConflicts ? "–" : fmt(M[m].engine.emergencyConflicts, 0))]] : []),
+     ["Red lights run", ...MODES.map(m => fmt(M[m].engine.redEntries, 0))],
      ["Standoffs untangled (see Definitions)", ...MODES.map(m => fmt(M[m].engine.untangled, 0))]]);
 }
 

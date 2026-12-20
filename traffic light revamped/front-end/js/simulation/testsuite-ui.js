@@ -2,23 +2,29 @@
 //
 // Sidebar: "Open test suite" plus a dropdown of every finished run. The
 // panel covers the map: on the left, the settings for a new run (trips per
-// day, vehicles on the road, days, city, speed, hours, signal modes) and the
-// progress of the run in progress; on the right, the chosen run's dashboard
-// or heatmap. A run of several days has one page for all of them and a
-// dashboard and heatmap for each; more days can be added to it later.
+// day, vehicles on the road, days, city, engine, speed, hours, signal modes)
+// and the progress of the run in progress; on the right, the chosen run's
+// dashboard or heatmap, on FEAR's engine, on SUMO or the two compared, or the
+// FEAR-NCO research results (testsuite/research/). A run of several days has one page for all of them and a
+// dashboard and heatmap for each; more days can be added to it later. A run can
+// be watched while it runs (testsuite-live.html), and one that is stopped, or
+// was cut off by a crash, still gets results for the time it covered.
 //
 // serve.py does the work: /api/testsuite/runs lists runs and the cities on
 // the map, /api/testsuite/start, /add-days and /stop start and stop
-// testsuite/run_suite.py, /api/testsuite/status reports progress, and the
+// testsuite/run_suite.py, /process works out the results of a run that was cut
+// off, /api/testsuite/status reports progress, /log has the log, and the
 // pages themselves come from /testsuite-results/<run>/.
 (function () {
   if (window.FEAR_MOBILE) return; // phone map: no test suite
   const sidebar = document.getElementById("sidebar");
   if (!sidebar) return;
 
-  const MODE_LABEL = { default: "Fixed timings", emergency: "Fixed + emergency priority", density: "Adaptive + emergency priority" };
-  const PHASE_LABEL = { starting: "Starting", preparing: "Building the route index", planning: "Planning the day's trips",
-    simulating: "Simulating", analysing: "Analysing the results", done: "Finished", failed: "Failed", stopped: "Stopped", unknown: "Unknown" };
+  const MODE_LABEL = { default: "Fixed timings", emergency: "Fixed + emergency priority", density: "Adaptive + emergency priority", nco: "FEAR-NCO" };
+  const ENGINE_LABEL = { fear: "FEAR engine", sumo: "SUMO" };
+  const RESEARCH = "research"; // in the list of runs: the research results
+  const PHASE_LABEL = { starting: "Starting", preparing: "Preparing the map", planning: "Planning the day's trips",
+    simulating: "Simulating", stopping: "Stopping the simulations", analysing: "Analysing the results", done: "Finished", failed: "Failed", stopped: "Stopped", unknown: "Unknown" };
   const DAY0 = 5 * 3600;
 
   const el = (tag, attrs = {}, ...kids) => {
@@ -43,8 +49,12 @@
     if (st.tripsPerDay) bits.push(`${num(st.tripsPerDay)} trips${st.days > 1 ? " a day" : ""}`);
     if (st.maxVehicles) bits.push(`${st.tripsPerDay ? "max " : ""}${num(st.maxVehicles)} vehicles`);
     if (st.city) bits.push(st.city);
-    if (st.simulatedHours && st.simulatedHours < 18) bits.push(`${st.simulatedHours} h`);
-    if (r.phase === "failed" || r.phase === "stopped") bits.push(PHASE_LABEL[r.phase]);
+    if ((r.engines || []).includes("sumo")) bits.push(r.engines.length > 1 ? "FEAR + SUMO" : "SUMO");
+    if (st.stoppedEarly) bits.push(`stopped at ${String(st.day).split("-")[1]}`);
+    else {
+      if (st.simulatedHours && st.simulatedHours < 18) bits.push(`${st.simulatedHours} h`);
+      if (r.phase === "failed" || r.phase === "stopped") bits.push(PHASE_LABEL[r.phase]);
+    }
     return bits.join(" · ");
   };
   async function api(path, body) {
@@ -65,16 +75,17 @@
   const section = el("div", { class: "sidebar-section", id: "testSuiteSection" },
     el("div", { class: "sidebar-section-title", text: "📊 Traffic Test Suite" }),
     sideStatus,
-    el("button", { id: "testSuiteOpenBtn", type: "button", title: "Set up and run a day-long test of the three signal modes, and see the results", onclick: () => openPanel() }, "📊 Open test suite"),
+    el("button", { id: "testSuiteOpenBtn", type: "button", title: "Set up and run a day-long test of the signal modes, and see the results", onclick: () => openPanel() }, "📊 Open test suite"),
+    el("button", { id: "testSuiteResearchBtn", type: "button", title: "FEAR-NCO compared with other methods on SUMO, and on your own map", onclick: () => openPanel(RESEARCH) }, "🔬 Research results"),
     el("label", { class: "sim-control-label", for: "testSuiteRunSelect", text: "View results" }),
     sideSelect,
-    el("div", { class: "ext-ctrl-hint", text: "Simulates 05:00–23:00 under fixed timings, emergency priority and adaptive signals on the same trips, for one day or many, then compares them." }));
+    el("div", { class: "ext-ctrl-hint", text: "Simulates 05:00–23:00 under fixed timings, emergency priority, adaptive signals and FEAR-NCO on the same trips, on FEAR's engine and SUMO, for one day or many, then compares them." }));
   const liveSection = document.getElementById("liveSimSection");
   (liveSection ? liveSection.nextSibling : null) ? sidebar.insertBefore(section, liveSection.nextSibling) : sidebar.appendChild(section);
   sideSelect.addEventListener("change", () => { if (sideSelect.value) openPanel(sideSelect.value); });
 
   // ---- panel ----
-  let panel = null, state = { runs: [], cities: [], active: null, view: "dashboard", runId: null, day: null, startedId: null };
+  let panel = null, state = { runs: [], cities: [], active: null, view: "dashboard", engine: "fear", sumo: true, runId: null, day: null, startedId: null };
   const f = {};
 
   function buildPanel() {
@@ -83,6 +94,10 @@
     f.vehicles = el("input", { type: "number", min: 1, step: 1, placeholder: "No limit" });
     f.days = el("input", { type: "number", min: 1, step: 1, value: 1 });
     f.city = el("select", {});
+    f.engine = el("select", {}, el("option", { value: "both", text: "Both: FEAR and SUMO" }), el("option", { value: "fear", text: "FEAR engine only" }), el("option", { value: "sumo", text: "SUMO only" }));
+    f.engineHint = el("span", { class: "ts-hint" });
+    f.engine.addEventListener("change", estimate);
+    f.comply = el("input", { type: "number", min: 0, max: 1, step: 0.05, value: 0.5 });
     f.speed = el("select", {},
       ...[["max", "As fast as possible"], ["1", "1× (real time)"], ["2", "2×"], ["4", "4×"], ["8", "8×"], ["16", "16×"], ["custom", "Other…"]]
         .map(([v, t]) => el("option", { value: v, text: t })));
@@ -104,6 +119,7 @@
       field("Most vehicles on the road at once", f.vehicles, "Further trips wait to leave. Empty = no limit."),
       field("Days", f.days, "Each day gets its own random seed: other people, trips and emergencies. The seeds are saved with the results."),
       field("City", f.city),
+      el("label", { class: "ts-field" }, el("span", { class: "ts-label", text: "Engine" }), f.engine, f.engineHint),
       el("div", { class: "ts-field" }, el("span", { class: "ts-label", text: "Speed" }), el("div", { class: "ts-row" }, f.speed, f.speedCustom)),
       field("Hours to simulate from 05:00", f.hours, "18 = the whole day, to 23:00."),
       el("fieldset", { class: "ts-field ts-modes" }, el("legend", { class: "ts-label", text: "Signal modes" }),
@@ -111,10 +127,16 @@
       el("details", { class: "ts-more" }, el("summary", { text: "More settings" }),
         field("Seeds", f.seeds, "To repeat certain days, give their seeds, separated by commas."),
         field("Share of morning trips that are commutes", f.commute),
-        field("Emergencies per hour", f.incidents)),
+        field("Emergencies per hour", f.incidents),
+        field("Share of drivers who follow FEAR-NCO's advice", f.comply, "FEAR-NCO asks drivers to keep off the roads an emergency vehicle needs. Nobody has to: 0.5 = half of them do.")),
       f.estimate, f.error, f.run);
 
     f.progress = el("div", { class: "ts-card ts-progress", hidden: true });
+    f.cutOff = el("div", { class: "ts-card ts-cutoff", hidden: true });
+    f.logTitle = el("span", { text: "Log" });
+    f.logCopy = el("button", { type: "button", class: "ts-btn ts-small", title: "Copy the whole log to the clipboard", onclick: copyLog }, "Copy log");
+    f.logText = el("pre", { class: "ts-log", tabindex: 0, "aria-label": "Log of the test run" });
+    f.logCard = el("div", { class: "ts-card", hidden: true }, el("div", { class: "ts-log-head" }, f.logTitle, f.logCopy), f.logText);
 
     f.viewSelect = el("select", { "aria-label": "Test run to view" });
     f.viewSelect.addEventListener("change", () => showRun(f.viewSelect.value));
@@ -122,6 +144,8 @@
     f.tabHeat = el("button", { type: "button", class: "ts-tab", onclick: () => { state.view = "heatmap"; showRun(state.runId, state.day); } }, "Heatmap");
     f.daySelect = el("select", { class: "ts-day", "aria-label": "Day to view" });
     f.daySelect.addEventListener("change", () => { state.day = +f.daySelect.value || null; if (!state.day) state.view = "dashboard"; showRun(state.runId, state.day); });
+    f.engineView = el("select", { class: "ts-engine-view", "aria-label": "Engine to view" });
+    f.engineView.addEventListener("change", () => { state.engine = f.engineView.value; if (state.engine === "compare") state.view = "dashboard"; showRun(state.runId, state.engine === "compare" ? null : state.day); });
     f.addDays = el("input", { type: "number", min: 1, step: 1, value: 1, "aria-label": "Days to add" });
     f.addBtn = el("button", { type: "button", class: "ts-btn ts-small", title: "Simulate more days with the same settings and new random seeds, and compare them with the ones already here", onclick: addDays }, "+ Add days");
     f.addBox = el("div", { class: "ts-add", hidden: true }, f.addDays, f.addBtn);
@@ -133,12 +157,12 @@
     panel = el("div", { id: "testSuitePanel", role: "dialog", "aria-label": "Traffic test suite", hidden: true },
       el("div", { class: "ts-head" },
         el("div", { class: "ts-title", text: "📊 Traffic test suite" }),
-        el("div", { class: "ts-sub", text: "A simulated day under each signal mode, on the same trips and drivers." }),
+        el("div", { class: "ts-sub", text: "A simulated day under each signal mode, on the same trips, on FEAR's engine and SUMO." }),
         el("button", { type: "button", class: "ts-close", title: "Close", "aria-label": "Close", onclick: closePanel }, "×")),
       el("div", { class: "ts-body" },
-        el("div", { class: "ts-left" }, f.progress, form),
+        el("div", { class: "ts-left" }, f.progress, f.cutOff, f.logCard, form),
         el("div", { class: "ts-right" },
-          el("div", { class: "ts-viewbar" }, el("span", { class: "ts-label", text: "Results" }), f.viewSelect, f.daySelect, el("div", { class: "ts-tabs" }, f.tabDash, f.tabHeat), f.newTab, f.addBox),
+          el("div", { class: "ts-viewbar" }, el("span", { class: "ts-label", text: "Results" }), f.viewSelect, f.engineView, f.daySelect, f.tabs = el("div", { class: "ts-tabs" }, f.tabDash, f.tabHeat), f.newTab, f.addBox),
           f.empty, f.frame)));
     document.getElementById("workspace").appendChild(panel);
     document.addEventListener("keydown", e => { if (e.key === "Escape" && !panel.hidden) closePanel(); });
@@ -152,10 +176,20 @@
     const hours = Math.min(18, Math.max(0.25, +f.hours.value || 18));
     const nModes = f.modes.filter(c => c.checked).length;
     const speed = f.speed.value === "max" ? 0 : f.speed.value === "custom" ? +f.speedCustom.value : +f.speed.value;
-    // Three modes with 5,000 vehicles run at about 6.4x real time on a 20-core computer, 20,000 at about 1.4x.
-    const maxPace = 6.4 * Math.pow(5000 / Math.max(300, veh), 1.1);
-    const pace = speed > 0 ? Math.min(speed, maxPace) : maxPace;
-    f.estimate.textContent = nModes ? `${nModes} mode${nModes > 1 ? "s" : ""} side by side, about ${num(Math.round(veh / 100) * 100 || Math.round(veh))} vehicles on the road at the busiest time. Roughly ${duration(hours * 3600 / pace)}${days > 1 ? ` a day, ${duration(days * hours * 3600 / pace)} in all` : ""}, longer if the roads jam${speed > maxPace ? " (this computer can't keep up with the speed chosen)" : ""}.` : "";
+    // Measured on a 20-core computer, four modes a side on both engines at once: how many
+    // times faster than real time each simulation runs with so many vehicles on the road.
+    const both = f.engine.value === "both", crowd = nModes > 4 ? 0.7 : 1;
+    const paceAt = { fear: v => Math.min(90, 7 * Math.pow(5300 / v, 1.4)), sumo: v => Math.min(45, 5.2 * Math.pow(3200 / v, 1.2)) };
+    const HOURLY = [0.06, 0.2, 0.45, 0.72, 0.92, 0.9, 0.7, 0.68, 0.78, 0.74, 0.74, 0.9, 0.98, 0.8, 0.6, 0.4, 0.2, 0.08]; // of the busiest, from 05:00
+    const wall = engine => Array.from({ length: Math.ceil(hours) }, (_, h) => {
+      const own = paceAt[engine](Math.max(200, veh * HOURLY[h])) * (both ? 1 : 1.35) * crowd;
+      return Math.min(1, hours - h) * 3600 / (speed > 0 ? Math.min(speed, own) : own);
+    }).reduce((a, b) => a + b, 0);
+    const sec = Math.max(...(both ? ["fear", "sumo"] : [f.engine.value || "fear"]).map(wall));
+    const perDay = duration(Math.max(60, sec)), jam = veh > 5000;
+    f.estimate.textContent = nModes ? `${nModes} mode${nModes > 1 ? "s" : ""} side by side${both ? " on both engines" : ""}, about ${num(Math.round(veh / 100) * 100 || Math.round(veh))} vehicles on the road at the busiest time. Roughly ${perDay}${days > 1 ? ` a day, ${duration(days * sec)} in all` : ""}.`
+      + (jam ? " With this many the roads may jam: then far more are on the road, and it takes several times as long." : "")
+      + (both && veh > 2500 ? " SUMO is the slower one; FEAR's engine alone needs about half the time or less." : "") : "";
   }
 
   function fillCities() {
@@ -168,44 +202,112 @@
     f.city.value = cur && [...f.city.options].some(o => o.value === cur) ? cur : (state.cities.length === 1 ? state.cities[0] : "all");
   }
 
+  // Without SUMO installed, only FEAR's engine can be chosen.
+  function fillEngines() {
+    for (const o of f.engine.options) o.disabled = !state.sumo && o.value !== "fear";
+    if (!state.sumo) f.engine.value = "fear";
+    f.engineHint.textContent = state.sumo ? "SUMO is the simulator most published studies use. Running both shows whether a result depends on the engine." : "SUMO isn't installed on this computer, so only FEAR's engine can be used.";
+  }
+
   function fillRunSelects() {
     const finished = state.runs.filter(r => r.hasDashboard);
     for (const sel of [sideSelect, panel && f.viewSelect].filter(Boolean)) {
       const keep = sel === sideSelect ? "" : (state.runId || "");
       sel.replaceChildren(el("option", { value: "", text: finished.length ? "Choose a test run…" : state.error ? "Test runs not loaded" : "No finished test runs yet" }),
+        state.research && sel !== sideSelect ? el("option", { value: RESEARCH, text: "🔬 FEAR-NCO research results" }) : "",
         ...finished.map(r => el("option", { value: r.id, text: runLabel(r) })));
-      sel.value = keep && finished.some(r => r.id === keep) ? keep : "";
+      sel.value = keep && [...sel.options].some(o => o.value === keep) ? keep : "";
     }
   }
 
+  // Built once for a run, then only its texts change: a button must not be
+  // swapped for a new one while somebody presses it.
+  let shown = { key: null };
   function renderProgress() {
     const a = state.active, box = f.progress;
     if (!box) return;
+    renderCutOff();
     box.hidden = !a;
-    if (!a) return;
+    if (!a) { shown = { key: null }; return; }
     const p = a.progress || {}, st = a.settings || {};
-    const modes = p.modes || {};
-    const days = st.days || 1;
-    const simEnd = (st.simulatedHours || 18) * 3600;
-    box.replaceChildren(...[
-      el("h3", { text: "Running now" }),
-      el("div", { class: "ts-phase" }, el("span", { class: "ts-dot" }), (days > 1 && p.day ? `Day ${p.day}: ` : "") + (PHASE_LABEL[a.phase] || a.phase || "Starting")),
-      el("div", { class: "ts-hint", text: `${runLabel(a)}${p.planned ? ` · ${num(p.planned.trips)} trips planned today, about ${num(p.planned.busiest)} on the road at the busiest hour if traffic flows` : ""}` }),
-      days > 1 && p.day ? el("div", { class: "ts-hint", text: `${p.daysDone || 0} of ${days} days finished · today's seed ${p.seed}` }) : null,
-      ...Object.keys(modes).map((m, i) => {
-        const s = modes[m], share = Math.min(1, (s.t || 0) / simEnd);
-        return el("div", { class: "ts-mode" },
-          el("div", { class: "ts-mode-head" }, el("span", { class: `ts-swatch s${Object.keys(MODE_LABEL).indexOf(m) + 1}` }), MODE_LABEL[m] || m,
-            el("span", { class: "ts-mode-time", text: s.running === false ? (s.exitCode ? "failed" : "finished") : clock(s.t || 0) })),
-          el("div", { class: "ts-bar", role: "progressbar", "aria-valuemin": 0, "aria-valuemax": 100, "aria-valuenow": Math.round(share * 100) },
-            el("div", { class: `ts-fill s${Object.keys(MODE_LABEL).indexOf(m) + 1}`, style: `width:${(share * 100).toFixed(1)}%` })),
-          el("div", { class: "ts-hint", text: `${Number(s.onRoad || 0).toLocaleString()} on the road · ${Number(s.waiting || 0).toLocaleString()} waiting to leave · ${Number(s.completed || 0).toLocaleString()} arrived · ${Math.round(s.kmh || 0)} km/h` }));
-      }),
-      p.etaSec != null ? el("div", { class: "ts-eta", text: `About ${duration(p.etaSec)} left (running for ${duration(p.elapsedSec)})` }) : null,
-      a.log && a.log.length ? el("details", { class: "ts-more" }, el("summary", { text: "Log" }), el("pre", { class: "ts-log", text: a.log.join("\n") })) : null,
-      el("button", { type: "button", class: "ts-btn ts-danger", onclick: stopRun }, "◼ Stop this run")].filter(Boolean));
+    const modes = p.modes || {}, keys = Object.keys(modes);
+    const days = st.days || 1, simEnd = (st.simulatedHours || 18) * 3600;
+    const key = [a.id, ...keys].join("|");
+    if (shown.key !== key) {
+      const hint = () => el("div", { class: "ts-hint" });
+      shown = { key, phase: el("span", {}), what: hint(), day: hint(), eta: el("div", { class: "ts-eta" }), stop: el("button", { type: "button", class: "ts-btn ts-danger", onclick: stopRun }), rows: {} };
+      const list = keys.flatMap((k, i) => {
+        const s = modes[k], m = s.mode || k, swatch = `s${Object.keys(MODE_LABEL).indexOf(m) + 1}`;
+        const row = shown.rows[k] = { time: el("span", { class: "ts-mode-time" }), fill: el("div", { class: `ts-fill ${swatch}` }), hint: hint() };
+        row.bar = el("div", { class: "ts-bar", role: "progressbar", "aria-valuemin": 0, "aria-valuemax": 100 }, row.fill);
+        row.live = el("a", { class: "ts-btn ts-small ts-live", target: "_blank", rel: "noopener", href: `testsuite-live.html?run=${encodeURIComponent(a.id)}&sim=${encodeURIComponent(k)}`,
+          title: "Watch this simulation's vehicles and signals on the map, in a new tab" }, "👁 Live view ↗");
+        const head = s.engine && (!i || modes[keys[i - 1]].engine !== s.engine) && (a.engines || []).length > 1 ? [el("div", { class: "ts-engine", text: ENGINE_LABEL[s.engine] })] : [];
+        return [...head, el("div", { class: "ts-mode" },
+          el("div", { class: "ts-mode-head" }, el("span", { class: `ts-swatch ${swatch}` }), MODE_LABEL[m] || m, row.time),
+          row.bar, el("div", { class: "ts-mode-foot" }, row.hint, row.live))];
+      });
+      box.replaceChildren(el("h3", { text: "Running now" }), el("div", { class: "ts-phase" }, el("span", { class: "ts-dot" }), shown.phase), shown.what, shown.day, ...list, shown.eta, shown.stop);
+    }
+    shown.phase.textContent = (days > 1 && p.day ? `Day ${p.day}: ` : "") + (PHASE_LABEL[a.phase] || a.phase || "Starting");
+    shown.what.textContent = `${runLabel(a)}${p.planned ? ` · ${num(p.planned.trips)} trips planned today, about ${num(p.planned.busiest)} on the road at the busiest hour if traffic flows` : ""}`;
+    shown.day.textContent = days > 1 && p.day ? `${p.daysDone || 0} of ${days} days finished · today's seed ${p.seed}` : "";
+    for (const k of keys) {
+      const s = modes[k], row = shown.rows[k], share = Math.min(1, (s.t || 0) / simEnd);
+      row.time.textContent = s.running === false ? (s.exitCode ? "failed" : a.phase === "simulating" ? "finished" : clock(s.t || 0)) : clock(s.t || 0);
+      row.fill.style.width = `${(share * 100).toFixed(1)}%`;
+      row.bar.setAttribute("aria-valuenow", Math.round(share * 100));
+      row.hint.textContent = `${num(s.onRoad || 0)} on the road · ${num(s.waiting || 0)} waiting to leave · ${num(s.completed || 0)} arrived · ${Math.round(s.kmh || 0)} km/h`;
+      row.live.hidden = !s.running || a.phase !== "simulating" || !s.folder;
+    }
+    shown.eta.textContent = p.etaSec != null ? `About ${duration(p.etaSec)} left (running for ${duration(p.elapsedSec)})` : a.phase === "stopping" || a.phase === "analysing" ? "The results follow in a moment." : "";
+    shown.stop.textContent = canEndWithResults(a) ? "◼ Stop and show the results so far" : a.phase === "stopping" || a.phase === "analysing" ? "◼ End it now, without results" : "◼ Stop this run";
     f.run.disabled = true;
     f.run.title = "A test is already running";
+  }
+  const canEndWithResults = a => a.phase === "simulating" && Object.values((a.progress || {}).modes || {}).every(s => s.folder);
+
+  // Runs that were cut off (the computer went down, say) but had saved enough for results.
+  function renderCutOff() {
+    const runs = state.active ? [] : state.runs.filter(r => r.canProcess).slice(0, 3);
+    f.cutOff.hidden = !runs.length;
+    f.cutOff.replaceChildren(el("h3", { text: "Cut off before the end" }),
+      ...runs.map(r => el("div", { class: "ts-field" }, el("span", { class: "ts-hint", text: `${runLabel(r)}. What its simulations had saved is enough for results up to then.` }),
+        el("button", { type: "button", class: "ts-btn ts-small", onclick: async e => {
+          e.target.disabled = true; f.error.textContent = "";
+          try { state.startedId = (await api("/api/testsuite/process", { runId: r.id })).runId; await refresh(); } catch (err) { f.error.textContent = err.message; e.target.disabled = false; }
+        } }, "Work out its results"))));
+  }
+
+  // The log of the run in progress, or else of the one being viewed. Lines are only ever added.
+  const log = { id: null, next: 0, text: "" };
+  async function updateLog() {
+    if (!panel || panel.hidden) return;
+    const id = state.active ? state.active.id : state.startedId || (state.runId !== RESEARCH && state.runId) || null;
+    if (id !== log.id) { Object.assign(log, { id, next: 0, text: "" }); f.logText.textContent = ""; f.logCard.hidden = true; }
+    if (!id) return;
+    let got;
+    try { got = await api(`/api/testsuite/log?run=${encodeURIComponent(id)}&from=${log.next}`); } catch (_) { return; } // an older server, or busy: next time
+    if (id !== log.id || got.from !== log.next && got.from !== 0 || !got.text) return;
+    if (got.from === 0) { log.text = ""; f.logText.textContent = ""; }
+    const atEnd = f.logText.scrollHeight - f.logText.scrollTop - f.logText.clientHeight < 30;
+    log.text += got.text; log.next = got.next;
+    f.logText.append(got.text);
+    f.logCard.hidden = false;
+    f.logTitle.textContent = state.active ? "Log" : `Log of ${id}`;
+    if (atEnd) f.logText.scrollTop = f.logText.scrollHeight; // scrolled up to read something: stay there
+  }
+  async function copyLog() {
+    const text = log.text;
+    let done = true;
+    try { await navigator.clipboard.writeText(text); }
+    catch (_) { // no clipboard access: the old way
+      const t = el("textarea", { style: "position:fixed;opacity:0" });
+      t.value = text; document.body.append(t); t.select(); done = document.execCommand("copy"); t.remove();
+    }
+    f.logCopy.textContent = done ? "Copied ✓" : "Copying was refused";
+    clearTimeout(copyLog.timer);
+    copyLog.timer = setTimeout(() => { f.logCopy.textContent = "Copy log"; }, 2000);
   }
 
   function renderSidebarStatus() {
@@ -222,20 +324,36 @@
     }
   }
 
-  const pageUrl = (id, day, page) => `/testsuite-results/${encodeURIComponent(id)}/${day ? `day-${String(day).padStart(3, "0")}/` : ""}${page}`;
+  const pageUrl = (id, day, page, sumo) => `/testsuite-results/${encodeURIComponent(id)}/${sumo ? "sumo/" : ""}${day ? `day-${String(day).padStart(3, "0")}/` : ""}${page}`;
 
   function showRun(id, day, reload) {
+    if (id !== state.runId && !state.active) { state.startedId = null; setTimeout(updateLog); }
     state.runId = id || null;
     state.day = day || null;
     if (!panel) return;
     f.viewSelect.value = id || "";
     const run = state.runs.find(r => r.id === id);
+    const research = id === RESEARCH, both = !!run && (run.engines || []).length > 1;
+    if (!both) state.engine = "fear";
+    else if (state.engine === "compare" && !run.hasEngineCheck) state.engine = "fear";
+    const compare = state.engine === "compare";
+    f.engineView.hidden = !both;
+    f.engineView.replaceChildren(el("option", { value: "fear", text: ENGINE_LABEL.fear }), el("option", { value: "sumo", text: ENGINE_LABEL.sumo }),
+      both && run.hasEngineCheck ? el("option", { value: "compare", text: "Both compared" }) : "");
+    f.engineView.value = state.engine;
+    f.tabs.hidden = !run || compare;
     f.tabDash.classList.toggle("on", state.view === "dashboard");
     f.tabHeat.classList.toggle("on", state.view === "heatmap");
     const days = (run && run.days) || [];
-    f.daySelect.hidden = !days.length;
+    f.daySelect.hidden = !days.length || compare;
     f.addBox.hidden = !(run && run.canExtend);
     f.addBtn.disabled = !!state.active;
+    if (research) {
+      f.empty.hidden = true; f.frame.hidden = false; f.newTab.hidden = false;
+      f.newTab.href = "/testsuite-research/index.html";
+      openPage(f.newTab.getAttribute("href"), reload);
+      return;
+    }
     if (!run) {
       f.frame.hidden = true; f.newTab.hidden = true; f.empty.hidden = false;
       f.empty.textContent = state.runs.some(r => r.hasDashboard) ? "Choose a test run above to see its results." : state.error ? state.error : "No finished test runs yet. Set one up on the left and press Run test.";
@@ -243,11 +361,16 @@
     }
     // Heatmaps are made for single days.
     if (days.length && state.view === "heatmap" && !state.day) state.day = days[0].day;
-    f.daySelect.replaceChildren(el("option", { value: "", text: `All days (${days.length})` }),
-      ...days.map(d => el("option", { value: d.day, text: `Day ${d.day} · seed ${d.seed}` })));
+    f.daySelect.replaceChildren(el("option", { value: "", text: `All days (${days.filter(d => !d.hours).length || days.length})` }),
+      ...days.map(d => el("option", { value: d.day, text: d.hours ? `Day ${d.day} · stopped, ${d.hours} only` : `Day ${d.day} · seed ${d.seed}` })));
     f.daySelect.value = state.day || "";
-    const url = pageUrl(run.id, state.day, state.view === "heatmap" && (run.hasHeatmap || state.day) ? "heatmap.html" : "dashboard.html");
+    const url = compare ? pageUrl(run.id, null, "engines.html")
+      : pageUrl(run.id, state.day, state.view === "heatmap" && (run.hasHeatmap || state.day) ? "heatmap.html" : "dashboard.html", state.engine === "sumo");
     f.empty.hidden = true; f.frame.hidden = false; f.newTab.hidden = false; f.newTab.href = url;
+    openPage(url, reload);
+  }
+
+  function openPage(url, reload) {
     let shown = f.frame.getAttribute("src"); // the user may have followed a link inside the page
     try { if (shown) shown = f.frame.contentWindow.location.pathname; } catch (_) { /* not loaded */ }
     if (shown !== url || reload) f.frame.setAttribute("src", url);
@@ -257,9 +380,10 @@
   function followFrame() {
     let path;
     try { path = f.frame.contentWindow.location.pathname; } catch (_) { return; }
-    const m = /^\/testsuite-results\/([^/]+)\/(?:day-(\d+)\/)?(dashboard|heatmap)\.html$/.exec(path);
+    const m = /^\/testsuite-results\/([^/]+)\/(sumo\/)?(?:day-(\d+)\/)?(dashboard|heatmap)\.html$/.exec(path);
     if (!m || decodeURIComponent(m[1]) !== state.runId) return;
-    state.day = m[2] ? +m[2] : null; state.view = m[3];
+    state.engine = m[2] ? "sumo" : "fear"; state.day = m[3] ? +m[3] : null; state.view = m[4];
+    f.engineView.value = state.engine;
     f.daySelect.value = state.day || "";
     f.newTab.href = path;
     f.tabDash.classList.toggle("on", state.view === "dashboard");
@@ -270,10 +394,12 @@
     try {
       const data = await api("/api/testsuite/runs");
       const wasActive = endedId || (state.active && state.active.id);
-      const recovered = !!state.error;
-      state.error = null;
+      const recovered = !!state.error || !state.loaded; // also the first time, when the panel was opened before the list arrived
+      state.error = null; state.loaded = true;
       state.runs = data.runs || []; state.cities = data.cities || []; state.active = data.active || null;
-      if (panel) fillCities();
+      state.sumo = data.sumo !== false; state.research = !!data.research;
+      document.getElementById("testSuiteResearchBtn").hidden = !state.research;
+      if (panel) { fillCities(); fillEngines(); }
       fillRunSelects();
       renderSidebarStatus();
       renderProgress();
@@ -288,12 +414,14 @@
       if (wasActive && !state.active && panel) {
         const ended = state.runs.find(r => r.id === wasActive);
         if (ended && ended.hasDashboard) { state.view = "dashboard"; showRun(ended.id, null, true); }
+        if (ended && ended.phase === "stopped" && !ended.hasDashboard) f.error.textContent = `The test run was stopped${ended.error ? ": " + ended.error : " before it had any results"}.`;
         if (ended && ended.phase === "failed") f.error.textContent = `The test run ${ended.id} failed: ${ended.error || "see its run.log"}`;
       }
       const lf = data.lastFailure;
       if (panel && lf && lf.id === state.startedId)
         f.error.textContent = "The test run could not start:\n" + (lf.log || []).slice(-4).join("\n");
       section.hidden = false;
+      updateLog();
       return true;
     } catch (e) {
       state.error = e.message;
@@ -315,7 +443,7 @@
       if (!data.active) { const ended = state.active.id; state.active = null; await refresh(ended); return; }
       const before = (state.active.progress || {}).daysDone || 0, now = (data.active.progress || {}).daysDone || 0;
       state.active = data.active;
-      renderProgress(); renderSidebarStatus();
+      renderProgress(); renderSidebarStatus(); updateLog();
       if (now > before) { // one more day is in: show it
         await refresh();
         if (panel && (!state.runId || (state.runId === data.active.id && !state.day))) showRun(data.active.id, null, true);
@@ -332,7 +460,7 @@
       : [f.trips, f.vehicles, f.days].some(i => i.value && !(+i.value >= 1 && Number.isInteger(+i.value))) ? "Trips, vehicles and days must be whole numbers of at least 1."
       : seeds.some(x => !/^\d+$/.test(x)) ? "Seeds must be whole numbers, separated by commas." : "";
     if (bad) { f.error.textContent = bad; return; }
-    const body = { tripsPerDay: +f.trips.value || null, maxVehicles: +f.vehicles.value || null, days: +f.days.value || 1, city: f.city.value, speed, hours: +f.hours.value, modes,
+    const body = { tripsPerDay: +f.trips.value || null, maxVehicles: +f.vehicles.value || null, days: +f.days.value || 1, city: f.city.value, engine: f.engine.value, comply: +f.comply.value, speed, hours: +f.hours.value, modes,
       seeds: seeds.map(Number), commuteShare: +f.commute.value, incidentsPerHour: +f.incidents.value };
     f.run.disabled = true;
     try {
@@ -359,17 +487,23 @@
   }
 
   async function stopRun() {
-    const several = ((state.active || {}).settings || {}).days > 1;
-    if (!confirm(several ? "Stop the test run in progress? Finished days are kept; the day being simulated is lost. You can add days to this run again later."
-      : "Stop the test run in progress? Its results so far will not be analysed.")) return;
-    try { await api("/api/testsuite/stop", {}); } catch (e) { alert(e.message); }
-    const ended = state.active && state.active.id;
-    state.active = null;
-    await refresh(ended);
+    const a = state.active;
+    if (!a) return;
+    const several = (a.settings || {}).days > 1;
+    const withResults = canEndWithResults(a);
+    if (!confirm(withResults ? `Stop the test run now? Its results up to this point are worked out and shown, over the time every signal mode has simulated.${several ? " Days not simulated yet are left out." : ""}`
+      : `End the test run at once, without results${several ? " for today? Finished days are kept." : "?"}`)) return;
+    shown.stop && (shown.stop.disabled = true);
+    try {
+      const res = await api("/api/testsuite/stop", withResults ? {} : { now: true });
+      if (res.status === "stopping") await pollActive();
+      else { state.active = null; await refresh(a.id); }
+    } catch (e) { alert(e.message); }
+    if (shown.stop) shown.stop.disabled = false;
   }
 
   function openPanel(runId) {
-    if (!panel) { buildPanel(); fillCities(); estimate(); }
+    if (!panel) { buildPanel(); fillCities(); fillEngines(); estimate(); }
     panel.hidden = false;
     fillRunSelects();
     renderProgress();
@@ -378,6 +512,7 @@
     const latest = state.runs.find(r => r.hasDashboard);
     showRun(runId || state.runId || (latest && latest.id));
     sideSelect.value = "";
+    updateLog();
   }
   function closePanel() { if (panel) panel.hidden = true; }
 

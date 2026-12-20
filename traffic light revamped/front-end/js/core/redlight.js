@@ -675,12 +675,6 @@ function setSimSpeed(mult) {
   Sim.speedMultiplier = v;
   updateSimSpeedReadout();
   updateSimDurationReadout();
-  // When the C++ live-vehicle engine (sim-client.js) is running, this is the
-  // one control users reach for to fast-forward - without this it silently
-  // did nothing to the actual moving vehicles, since Sim.speedMultiplier
-  // only ever drove the local fixed-time signal clock. liveSimSendCommand
-  // itself no-ops if the engine isn't connected, so this is safe to always call.
-  if (typeof liveSimSendCommand === "function") liveSimSendCommand({ cmd: "setSpeed", value: v });
   return v;
 }
 
@@ -737,7 +731,7 @@ function updateSimDurationReadout() {
   label.textContent = `${formatSimClock(Sim.clockSec)} / ${formatSimClock(Sim.durationSec)}${suffix}`;
 }
 
-// Called once from each page's boot() (after loadConfig()), so the shared
+// Called once from the editor's boot() (after loadConfig()), so its
 // Simulation sidebar controls start out showing the persisted speed/duration
 // instead of the hardcoded 1x/unlimited defaults.
 function initSimControlsUI() {

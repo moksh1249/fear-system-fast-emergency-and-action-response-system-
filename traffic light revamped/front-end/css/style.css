@@ -497,19 +497,19 @@ body{
 }
 .incident-responders{ display:flex; flex-direction:column; gap:4px; }
 .incident-responder-row{
-  display:flex; align-items:center; gap:6px;
+  display:flex; flex-wrap:wrap; align-items:center; gap:4px 6px;
   background: rgba(0,0,0,0.18);
   border-radius: var(--radius-sm);
   padding: 4px 6px;
 }
 .incident-responder-label{
-  flex:1; min-width:0; font-size:10.5px; font-weight:600; color:#fff;
+  flex:1 0 100%; min-width:0; font-size:10.5px; font-weight:600; color:#fff;
   overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
 }
 .incident-responder-status{
   font-size:9.5px; font-weight:700; text-transform:uppercase; letter-spacing:.03em;
   color: rgba(255,255,255,0.55);
-  white-space:nowrap;
+  white-space:nowrap; flex:1;
 }
 #sidebar .incident-trace-btn{
   display:inline-flex; width:auto; margin-bottom:0;
@@ -518,6 +518,8 @@ body{
   box-shadow: 1px 1px 0 rgba(0,0,0,0.3);
 }
 #sidebar .incident-trace-btn:hover{ background:#eee; }
+#sidebar .incident-trace-btn.on{ background:#39ff14; }
+#sidebar .incident-trace-btn:disabled{ opacity:.5; cursor:default; }
 
 /* ============================================================
    INSPECTOR & SETTINGS PANELS (right overlays, full height)
@@ -909,6 +911,19 @@ body{
   display:inline-flex; align-items:center; justify-content:center;
   width:auto; flex:1; margin-bottom:0; padding:5px 2px; font-size:11px;
 }
+
+/* The day to simulate (simulation.html) */
+.sim-day{ border:0; padding:0; margin:0; min-width:0; }
+.sim-day:disabled{ opacity:.55; }
+.sim-hours{ display:flex; align-items:center; gap:8px; }
+.sim-hours > *{ flex:1; min-width:0; }
+.sim-hours > span{ flex:none; font-size:12px; font-weight:600; color: rgba(255,255,255,0.6); }
+.sim-more{ margin-top:10px; }
+.sim-more summary{ font-size:12px; font-weight:700; cursor:pointer; color: var(--sidebar-fg); }
+.sim-more summary:focus-visible{ outline:3px solid var(--accent); outline-offset:2px; }
+#liveSimProgress{ margin-top:10px; }
+#liveSimClock{ font-size:17px; }
+.sim-pace{ margin-left:8px; font-size:11px; font-weight:600; color: rgba(255,255,255,0.6); }
 
 .live-sim-btn-row{ display:flex; gap:6px; margin-top:10px; }
 #sidebar .live-sim-btn-row button{

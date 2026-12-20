@@ -46,6 +46,14 @@ const LiveSim = {
   reconnectAttempts: 0,
   selectedId: null,      // vehicle id whose path is shown, or null
   selectedRoute: null,   // [[x,y], ...] once the server has answered getRoute, else null
+  selectedRouteAt: 0,    // the point of it the vehicle had reached when it answered
+  routeAskedAt: 0,       // performance.now() of the last getRoute - asked again now and then, routes change
+  fitRoute: false,       // "Trace path" was pressed: bring the whole way into view once it arrives
+  status: {},            // /api/sim/status, as last read
+  paused: false,
+  shownMode: null,       // the engine's signal mode and speed as last put into the sidebar
+  shownSpeed: null,
+  warming: false,        // filling the roads before the hours asked for
   selectedInfo: null,    // static tag set once the server has answered getVehicleInfo, else null
   pickingEmergencyForId: null, // set while waiting for a map click to place an emergency's incident location - see liveSimBeginIncidentPick
   pickingIncidentKind: null, // set (a catalog kind, or "random") while waiting for a map click to place a manually-created incident - see liveSimBeginIncidentCreatePick
@@ -129,6 +137,7 @@ function liveSimConnect() {
   ws.onopen = () => {
     if (LIVE_SIM_RELAY) ws.send(JSON.stringify({ type: "relayAuth", token: window.FEAR_MOBILE.token || "" }));
     LiveSim.connected = true;
+    LiveSim.shownMode = LiveSim.shownSpeed = null;
     LiveSim.reconnectAttempts = 0;
     liveSimApplyPendingStartSync();
     updateLiveSimStatusUI();
@@ -141,7 +150,9 @@ function liveSimConnect() {
     if (msg.type === "route") {
       if (msg.id === LiveSim.selectedId) {
         LiveSim.selectedRoute = msg.points;
-        liveSimRenderInfoPanel();
+        LiveSim.selectedRouteAt = msg.at || 0;
+        if (LiveSim.fitRoute && msg.points.length > 1) { LiveSim.fitRoute = false; liveSimFitRoute(); }
+        liveSimRenderInfoPanel(true);
         markDirty();
       }
       return;
@@ -160,7 +171,7 @@ function liveSimConnect() {
     if (msg.type !== "state") return;
 
     LiveSim.lastMeta = { t: msg.t, spawned: msg.spawned, completed: msg.completed, total: msg.total, mode: msg.mode || "default",
-                         simMode: msg.simMode || "simulation", liveVehicles: msg.liveVehicles || 0 };
+                         simMode: msg.simMode || "simulation", liveVehicles: msg.liveVehicles || 0, clock: msg.clock || {} };
     // Reconcile the sidebar with what the engine says it is doing, so
     // attaching to an already-running engine shows its real mode rather than
     // whatever this page's dropdown happened to be left on.
@@ -170,7 +181,7 @@ function liveSimConnect() {
       if (sel && sel.value !== LiveSim.engineSimMode) sel.value = LiveSim.engineSimMode;
       liveSimRenderModeHint();
     }
-    liveSimCheckIncidentTimer(msg.t);
+    if (!LiveSim.lastMeta.clock.warmUntil) liveSimCheckIncidentTimer(msg.t);
     const seen = new Set();
     for (const v of msg.vehicles) {
       LiveSim.vehicles.set(v.id, v);
@@ -185,13 +196,16 @@ function liveSimConnect() {
     // The selected vehicle finished its trip (or was never valid) - drop the
     // stale selection/path rather than leave a frozen ghost overlay on screen.
     if (LiveSim.selectedId != null && !LiveSim.vehicles.has(LiveSim.selectedId)) {
+      const gone = LiveSim.selectedId;
       liveSimClearVehicleSelection();
+      toast(`Vehicle #${gone} has finished its trip.`);
     } else if (LiveSim.selectedId != null) {
       // Keep the detail panel's live-state fields (speed/heading/position)
       // current every tick, same cadence as the canvas overlay - see
       // liveSimRenderInfoPanel's own comment on why a full rebuild here is
       // cheap enough to not bother diffing.
-      liveSimRenderInfoPanel();
+      liveSimRenderInfoPanel(true);
+      if (!LIVE_SIM_RELAY && performance.now() - LiveSim.routeAskedAt > 1000) liveSimAskRoute();
     }
 
     // Refresh every incident card's live text (age, responder arrived/en
@@ -287,6 +301,20 @@ function liveSimConnect() {
       if (n && n.signal) renderInspector();
     }
 
+    // The boxes show what the engine does, also when another page or a phone changed it.
+    const clock = LiveSim.lastMeta.clock;
+    if (LiveSim.shownMode !== LiveSim.lastMeta.mode) {
+      LiveSim.shownMode = LiveSim.lastMeta.mode;
+      $("#liveSimSignalModeSelect").value = LiveSim.shownMode;
+    }
+    if (clock.day && LiveSim.shownSpeed !== clock.speed) {
+      LiveSim.shownSpeed = clock.speed;
+      liveSimShowSpeed(clock.speed || "max");
+    }
+    if (LiveSim.paused !== !!clock.paused || LiveSim.warming !== !!clock.warmUntil) {
+      LiveSim.paused = !!clock.paused; LiveSim.warming = !!clock.warmUntil;
+      updateLiveSimStatusUI();
+    }
     updateLiveSimReadout();
     markDirty();
   };
@@ -385,13 +413,59 @@ function liveSimSelectVehicle(id) {
   LiveSim.selectedId = id;
   LiveSim.selectedRoute = null;
   LiveSim.selectedInfo = null;
-  liveSimSendCommand({ cmd: "getRoute", id });
+  liveSimAskRoute();
   liveSimSendCommand({ cmd: "getVehicleInfo", id });
   liveSimRenderInfoPanel();
+  liveSimRefreshIncidentLiveFields();
   markDirty();
 }
 
+function liveSimAskRoute() {
+  LiveSim.routeAskedAt = performance.now();
+  liveSimSendCommand({ cmd: "getRoute", id: LiveSim.selectedId });
+}
+
+// "Trace path" in Emergency Control: shows the vehicle's way in neon and moves
+// the map so that all of it can be seen. Pressed again, it hides it.
+function liveSimTraceVehicle(id) {
+  const show = LiveSim.selectedId !== id;
+  liveSimSelectVehicle(id);
+  LiveSim.fitRoute = show;
+}
+
+function liveSimFitRoute() {
+  const v = LiveSim.vehicles.get(LiveSim.selectedId);
+  const pts = v ? liveSimSplitRoute(v).ahead : LiveSim.selectedRoute;
+  const c = Math.cos(State.view.rotation), s = Math.sin(State.view.rotation);
+  let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+  for (const [x, y] of pts) { // as turned on screen
+    const rx = x * c - y * s, ry = x * s + y * c;
+    x0 = Math.min(x0, rx); x1 = Math.max(x1, rx); y0 = Math.min(y0, ry); y1 = Math.max(y1, ry);
+  }
+  const panel = $("#inspector"), side = panel && !panel.hidden ? Math.min(panel.offsetWidth, cssW() / 2) : 0;
+  State.view.scale = Math.min(6, Math.max(0.02, 0.82 * Math.min((cssW() - side) / Math.max(60, x1 - x0), cssH() / Math.max(60, y1 - y0))));
+  const mx = (x0 + x1) / 2 + side / 2 / State.view.scale, my = (y0 + y1) / 2; // in the middle of what the panel leaves free
+  State.view.cx = mx * c + my * s;
+  State.view.cy = -mx * s + my * c;
+  updateZoomReadout();
+  markDirty();
+}
+
+// The selected route, cut where the vehicle is now: what it has driven, what lies ahead.
+function liveSimSplitRoute(v) {
+  const pts = LiveSim.selectedRoute, from = Math.min(LiveSim.selectedRouteAt, Math.max(0, pts.length - 2));
+  let best = Infinity, cut = from, at = pts[from];
+  for (let i = from; i < Math.min(pts.length - 1, from + 60); i++) {
+    const [ax, ay] = pts[i], dx = pts[i + 1][0] - ax, dy = pts[i + 1][1] - ay;
+    const k = Math.max(0, Math.min(1, ((v.x - ax) * dx + (v.y - ay) * dy) / (dx * dx + dy * dy || 1)));
+    const d = Math.hypot(ax + k * dx - v.x, ay + k * dy - v.y);
+    if (d < best - 0.5) { best = d; cut = i; at = [ax + k * dx, ay + k * dy]; }
+  }
+  return { driven: [...pts.slice(0, cut + 1), at], ahead: [at, ...pts.slice(cut + 1)] };
+}
+
 function liveSimClearVehicleSelection() {
+  LiveSim.fitRoute = false;
   LiveSim.selectedId = null;
   LiveSim.selectedRoute = null;
   LiveSim.selectedInfo = null;
@@ -400,6 +474,7 @@ function liveSimClearVehicleSelection() {
     panel.hidden = true;
     delete panel.dataset.owner;
   }
+  liveSimRefreshIncidentLiveFields();
   markDirty();
 }
 
@@ -641,9 +716,13 @@ function liveSimUpdateIncidentCreateUI() {
 // that, once it's no longer a live emergency vehicle at all (trip ended,
 // recalled some other way, or simply aged out of the last snapshot) so a
 // card can never get stuck waiting forever on a vehicle that's gone.
-function liveSimResponderArrived(id) {
-  const live = LiveSim.vehicles.get(id);
-  return !live || !live.em || (live.ep || 1) >= 2;
+// One sent from a station is not on the road yet when the answer comes: it
+// counts as gone only once it has been seen, or if it never shows up.
+function liveSimResponderState(r) {
+  const live = LiveSim.vehicles.get(r.id);
+  if (live) r.seen = true;
+  else if (r.fromStation && !r.seen && (LiveSim.lastMeta.t || 0) - r.askedAt < 300) return "leaving";
+  return !live || !live.em || (live.ep || 1) >= 2 ? "arrived" : "en route";
 }
 
 // Builds one incident's card - a pending one shows its per-type quantity
@@ -673,8 +752,8 @@ function liveSimBuildIncidentCard(inc, nowT) {
       respList.append(el("div", { class: "incident-responder-row" },
         el("span", { class: "incident-responder-label", title: `${LIVE_SIM_TYPE_LABELS[r.type] || r.type} #${r.id}` }, `${LIVE_SIM_TYPE_LABELS[r.type] || r.type} #${r.id}`),
         el("span", { class: "incident-responder-status", id: `incidentResponderStatus_${inc.id}_${r.id}` },
-          liveSimResponderArrived(r.id) ? "arrived" : "en route"),
-        el("button", { class: "incident-trace-btn", onclick: () => liveSimSelectVehicle(r.id) }, "Trace path"),
+          liveSimResponderState(r)),
+        el("button", { class: "incident-trace-btn", id: `incidentTrace_${inc.id}_${r.id}`, onclick: () => liveSimTraceVehicle(r.id) }, "Trace path"),
       ));
     }
     card.append(respList);
@@ -754,7 +833,13 @@ function liveSimRefreshIncidentLiveFields() {
     if (inc.status !== "responding") continue;
     for (const r of inc.dispatched) {
       const statusEl = document.getElementById(`incidentResponderStatus_${inc.id}_${r.id}`);
-      if (statusEl) statusEl.textContent = liveSimResponderArrived(r.id) ? "arrived" : "en route";
+      if (statusEl) statusEl.textContent = liveSimResponderState(r);
+      const traceEl = document.getElementById(`incidentTrace_${inc.id}_${r.id}`);
+      if (traceEl) {
+        traceEl.disabled = !LiveSim.vehicles.has(r.id);
+        traceEl.textContent = LiveSim.selectedId === r.id ? "Hide path" : "Trace path";
+        traceEl.classList.toggle("on", LiveSim.selectedId === r.id);
+      }
     }
   }
 }
@@ -768,7 +853,7 @@ function liveSimRefreshIncidentLiveFields() {
 function liveSimCheckIncidentArrivals() {
   for (const inc of Array.from(LiveSim.incidents.values())) {
     if (inc.status !== "responding") continue;
-    if (!inc.dispatched.every((r) => liveSimResponderArrived(r.id))) continue;
+    if (!inc.dispatched.every((r) => liveSimResponderState(r) === "arrived")) continue;
     toast(`✅ ${inc.icon} ${inc.label} resolved - responder(s) arrived.`);
     liveSimRemoveIncident(inc.id);
   }
@@ -790,7 +875,7 @@ function liveSimHandleDispatchAck(msg) {
   const dispatched = [];
   for (const [type, info] of Object.entries(msg.dispatched || {})) {
     for (const d of info.ids || []) {
-      dispatched.push({ id: d.id, type });
+      dispatched.push({ id: d.id, type, fromStation: !!d.fromStation, askedAt: LiveSim.lastMeta.t || 0 });
       // See LiveSim.depotDestinations's own comment - registered now
       // (dispatch time) rather than waiting for phase 2, since the
       // incident card (and thus this data's only other source) is gone by
@@ -932,10 +1017,15 @@ function liveSimRenderDriver(body, live, info) {
     field("Sees ahead", `${Math.round(d.visionRangeM)} m, ${Math.round(d.visionHalfAngle * 360 / Math.PI)}° wide`));
 }
 
-function liveSimRenderInfoPanel() {
+let liveSimPanelAt = 0;
+function liveSimRenderInfoPanel(refresh) {
   if (LiveSim.selectedId == null) return;
   const panel = $("#inspector"), body = $("#inspBody"), title = $("#inspTitle");
   if (!panel || !body || !title) return;
+  // New figures twice a second are enough, and never while a button in the
+  // panel is being pressed: rebuilding it then would swallow the click.
+  if (refresh && (performance.now() - liveSimPanelAt < 500 || panel.matches(":active"))) return;
+  liveSimPanelAt = performance.now();
   const live = LiveSim.vehicles.get(LiveSim.selectedId);
   const info = LiveSim.selectedInfo;
 
@@ -982,10 +1072,10 @@ function liveSimRenderInfoPanel() {
       const dest = info.homeDepotName || "its home depot";
       const verb = info.vehicleType === "ambulance" ? "Taking patient to" : "Returning to";
       body.append(el("div", { class: "readonly" },
-        `${LIVE_SIM_DEPOT_ICON[info.vehicleType] || "🏥"} ${verb} ${dest} - forces signals green along the way (EmergencyOnly/Density mode).`));
+        `${LIVE_SIM_DEPOT_ICON[info.vehicleType] || "🏥"} ${verb} ${dest} - forces signals green along the way (in every mode but fixed timings).`));
     } else if (live && live.em) {
       body.append(el("div", { class: "readonly" },
-        "🚨 Responding - en route to the incident, forces every signal it approaches green for its own approach (EmergencyOnly/Density mode)."));
+        "🚨 Responding - en route to the incident, forces every signal it approaches green (in every mode but fixed timings)."));
     } else {
       const picking = LiveSim.pickingEmergencyForId === LiveSim.selectedId;
       body.append(el("button", {
@@ -1046,9 +1136,9 @@ function liveSimRenderInfoPanel() {
 function liveSimRenderApproachWeights(nodeId) {
   const wrap = el("div", {});
   wrap.append(el("div", { class: "section-title" }, "Auto signal weight (live)"));
-  if (!LiveSim.connected || LiveSim.lastMeta.mode !== "density") {
+  if (!LiveSim.connected || !["density", "nco"].includes(LiveSim.lastMeta.mode)) {
     wrap.append(el("div", { class: "readonly" },
-      "Only tracked while the live engine is running in Auto (traffic-weighted) signal mode."));
+      "Only tracked while the simulation runs with adaptive signals or FEAR-NCO."));
     return wrap;
   }
   const weightByWayId = LiveSim.approachWeights.get(nodeId);
@@ -1071,67 +1161,153 @@ function liveSimRenderApproachWeights(nodeId) {
 
 /* ---------------- serve.py lifecycle (start/stop the subprocess) ---------------- */
 
+// What the test suite calls the signal modes.
+const LIVE_SIM_SIGNAL_MODES = { default: "Fixed timings", emergency: "Fixed + emergency priority", density: "Adaptive + emergency priority", nco: "FEAR-NCO" };
+const LIVE_SIM_SETTINGS_KEY = "fearSimulationSettings"; // the inputs, kept in this browser
+
+// Reads how the engine is doing, and again every few seconds: it can be
+// started from a phone or end by itself while this page is open.
 async function liveSimRefreshStatus() {
+  clearTimeout(LiveSim.statusTimer);
   if (LIVE_SIM_RELAY) {
     LiveSim.engineShouldBeRunning = true;
     if (!LiveSim.ws) liveSimConnect();
+    return;
   }
   try {
-    const res = await fetch("/api/sim/status");
-    const data = await res.json();
-    if (data.ok && data.running) {
-      LiveSim.engineShouldBeRunning = true;
-      if (!LiveSim.ws) liveSimConnect();
+    const data = await (await fetch("/api/sim/status")).json();
+    if (data.ok) {
+      const before = LiveSim.status;
+      LiveSim.status = data;
+      LiveSim.engineShouldBeRunning = data.running;
+      if (data.running && !LiveSim.ws) liveSimConnect();
+      if (data.day && !before.day) liveSimShowDay(data.day);
+      if (data.error && data.error !== before.error) toast(data.error);
     }
-    updateLiveSimStatusUI(data);
   } catch (e) {
-    // serve.py not reachable for some reason - leave status as "not running", nothing to retry here
+    // serve.py isn't answering - try again later
   }
+  updateLiveSimStatusUI();
+  clearTimeout(LiveSim.statusTimer);
+  const starting = LiveSim.status.preparing || (LiveSim.status.running && !LiveSim.connected);
+  LiveSim.statusTimer = setTimeout(liveSimRefreshStatus, starting ? 500 : 3000);
+}
+
+/* ---------------- The day to simulate (the sidebar's inputs) ---------------- */
+
+const liveSimNumber = (id, fallback) => { const v = parseFloat($(id).value); return Number.isFinite(v) ? v : fallback; };
+const liveSimHour = (h) => `${String(Math.floor(h)).padStart(2, "0")}:${h % 1 ? "30" : "00"}`;
+
+function liveSimDayFromInputs() {
+  return {
+    tripsPerDay: Math.round(liveSimNumber("#liveSimTripsInput", 100000)),
+    from: +$("#liveSimFromSelect").value, to: +$("#liveSimToSelect").value,
+    city: $("#liveSimCitySelect").value, seed: $("#liveSimSeedInput").value.trim(),
+    maxVehicles: $("#liveSimMaxVehiclesInput").value.trim(),
+    commuteShare: liveSimNumber("#liveSimCommuteInput", 0.6), incidentsPerHour: liveSimNumber("#liveSimEmergenciesInput", 4),
+    comply: liveSimNumber("#liveSimComplyInput", 0.5),
+  };
+}
+
+function liveSimShowDay(day) {
+  const set = (id, v) => { if (v !== undefined) $(id).value = v ?? ""; };
+  const city = $("#liveSimCitySelect");
+  if (day.city && ![...city.options].some((o) => o.value === day.city)) city.append(new Option(day.city, day.city));
+  set("#liveSimTripsInput", day.tripsPerDay);
+  set("#liveSimFromSelect", day.from); liveSimFillEndHours(); set("#liveSimToSelect", day.to);
+  set("#liveSimCitySelect", day.city); set("#liveSimSeedInput", day.seed); set("#liveSimMaxVehiclesInput", day.maxVehicles);
+  set("#liveSimCommuteInput", day.commuteShare); set("#liveSimEmergenciesInput", day.incidentsPerHour); set("#liveSimComplyInput", day.comply);
+}
+
+// The end comes after the start.
+function liveSimFillEndHours() {
+  const to = $("#liveSimToSelect"), from = +$("#liveSimFromSelect").value, keep = +to.value || 23;
+  to.replaceChildren(...Array.from({ length: (23 - from) * 2 }, (_, i) => from + (i + 1) / 2).map((h) => new Option(liveSimHour(h), h)));
+  to.value = String(keep > from ? keep : 23);
+}
+
+// The chosen speed: simulated seconds per real second, or "max".
+function liveSimSpeed() {
+  const v = $("#liveSimSpeedSelect").value;
+  if (v === "max") return v;
+  return Math.max(0.1, Math.min(1000, v === "custom" ? liveSimNumber("#liveSimSpeedInput", 1) : +v));
+}
+function liveSimShowSpeed(v) {
+  const sel = $("#liveSimSpeedSelect"), listed = [...sel.options].some((o) => o.value === String(v));
+  sel.value = listed ? String(v) : "custom";
+  if (!listed) $("#liveSimSpeedInput").value = v;
+  $("#liveSimSpeedInput").hidden = listed;
+}
+
+function liveSimSaveSettings() {
+  try {
+    localStorage.setItem(LIVE_SIM_SETTINGS_KEY, JSON.stringify({ day: liveSimDayFromInputs(), signalMode: $("#liveSimSignalModeSelect").value, speed: liveSimSpeed() }));
+  } catch (e) { /* a private window: not kept */ }
+}
+
+async function liveSimInitSettings() {
+  $("#liveSimFromSelect").replaceChildren(...Array.from({ length: 36 }, (_, i) => 5 + i / 2).map((h) => new Option(liveSimHour(h), h)));
+  liveSimFillEndHours();
+  $("#liveSimFromSelect").addEventListener("change", liveSimFillEndHours);
+  let saved = {};
+  try { saved = JSON.parse(localStorage.getItem(LIVE_SIM_SETTINGS_KEY)) || {}; } catch (e) { /* none */ }
+  if (saved.day) liveSimShowDay(saved.day);
+  if (LIVE_SIM_SIGNAL_MODES[saved.signalMode]) $("#liveSimSignalModeSelect").value = saved.signalMode;
+  if (saved.speed) liveSimShowSpeed(saved.speed);
+  if (LIVE_SIM_RELAY) return;
+  try {
+    const cities = (await (await fetch("/api/testsuite/runs")).json()).cities || [], sel = $("#liveSimCitySelect");
+    const wanted = sel.value;
+    sel.replaceChildren(new Option("Whole map", "all"), ...cities.map((c) => new Option(c, c)));
+    sel.value = cities.includes(wanted) ? wanted : !saved.day && cities.length === 1 ? cities[0] : "all";
+  } catch (e) { /* the whole map can still be simulated */ }
 }
 
 async function liveSimStart() {
-  const btn = $("#liveSimStartBtn");
-  btn.disabled = true;
-  btn.textContent = "Starting...";
+  const simMode = $("#liveSimModeSelect").value, realistic = simMode === "realistic";
+  const wrong = realistic ? null : $("#liveSimDay").querySelector("input:invalid");
+  if (wrong) {
+    if (wrong.closest("details")) wrong.closest("details").open = true;
+    wrong.reportValidity();
+    return;
+  }
+  LiveSim.status = { ...LiveSim.status, day: null, preparing: "Getting ready", error: null };
+  LiveSim.lastStats = null;
+  updateLiveSimStatusUI();
+  if (!realistic) liveSimSaveSettings();
   try {
-    const concurrency = parseInt($("#liveSimConcurrencyInput").value, 10) || 500;
-    const speed = parseFloat($("#liveSimSpeedInput").value) || 1;
-    const signalMode = $("#liveSimSignalModeSelect").value;
-    // Which vehicles the engine puts on the road - see sim_engine.cpp's
-    // SimMode. Sent as a CLI arg for a fresh launch AND re-pushed over the
-    // socket below, for the same already-running-engine reason signalMode is.
-    const simMode = $("#liveSimModeSelect").value;
+    const signalMode = $("#liveSimSignalModeSelect").value, speed = liveSimSpeed();
     const res = await fetch("/api/sim/start", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      // Realistic mode is live operations, not a timed run - keep it up for a week.
-      body: JSON.stringify({ concurrency, speed, simSeconds: simMode === "realistic" ? 604800 : 3600, signalMode, mode: simMode }),
+      // Realistic mode is live operations: it stays up until it is stopped.
+      body: JSON.stringify(realistic ? { mode: simMode, signalMode, simSeconds: 604800 } : { mode: simMode, signalMode, speed, day: liveSimDayFromInputs() }),
     });
     const data = await res.json();
-    if (!data.ok) { toast(data.error || "Could not start the simulation engine"); return; }
-    LiveSim.engineShouldBeRunning = true;
+    if (!data.ok) {
+      LiveSim.status = { error: data.error };
+      toast(data.error || "Could not start the simulation");
+      return;
+    }
     LiveSim.reconnectAttempts = 0;
-    // See LiveSim.pendingStartSync's own comment: /api/sim/start is a no-op
-    // (by design - see serve.py's start_sim_engine) when an engine from an
-    // earlier Start is already running, silently ignoring this call's
-    // concurrency/signalMode/etc - so explicitly re-push the settings this
-    // click actually asked for once connected, covering that case (harmless
-    // no-op against a genuinely freshly-launched engine, which already got
-    // the same values via its CLI args).
-    LiveSim.pendingStartSync = { signalMode, speed, simMode };
-    liveSimConnect();
-    if (LiveSim.connected) liveSimApplyPendingStartSync(); // ws was already open (see that function's own comment)
+    // An engine somebody else started meanwhile: give it this page's settings
+    // (see LiveSim.pendingStartSync).
+    if (data.status === "already-running") {
+      LiveSim.pendingStartSync = { signalMode, speed, simMode };
+      if (LiveSim.connected) liveSimApplyPendingStartSync();
+    }
   } catch (e) {
-    toast("Could not reach the server to start the simulation engine");
+    LiveSim.status = {};
+    toast("Could not reach the server to start the simulation");
   } finally {
-    updateLiveSimStatusUI();
+    liveSimRefreshStatus();
   }
 }
 
-async function liveSimStop() {
+async function liveSimStop(restarting = false) {
   const btn = $("#liveSimStopBtn");
   btn.disabled = true;
-  btn.textContent = "Stopping...";
+  btn.textContent = LiveSim.status.preparing ? "Cancelling…" : "Stopping…";
   // Snapshot before liveSimDisconnect() below - it doesn't touch lastStats
   // itself, but the engine process is about to be killed, so this is the
   // last set of numbers there will ever be for this run.
@@ -1143,8 +1319,10 @@ async function liveSimStop() {
     toast("Could not reach the server to stop the simulation engine");
   } finally {
     liveSimDisconnect();
-    updateLiveSimStatusUI();
-    if (finalStats) showSimStatsModal(finalStats);
+    if (finalStats && !restarting) showSimStatsModal(finalStats);
+    LiveSim.lastStats = null;
+    LiveSim.status = {};
+    await liveSimRefreshStatus();
   }
 }
 
@@ -1158,8 +1336,8 @@ const LIVE_SIM_TYPE_LABELS = {
 function fmtSec(sec) {
   sec = Math.max(0, sec || 0);
   if (sec < 60) return `${sec.toFixed(1)}s`;
-  const m = Math.floor(sec / 60), s = Math.round(sec % 60);
-  return `${m}m ${s}s`;
+  sec = Math.round(sec);
+  return `${Math.floor(sec / 60)}m ${sec % 60}s`;
 }
 
 // A plain overlay+card built straight from DOM calls (no existing modal
@@ -1203,6 +1381,13 @@ function showSimStatsModal(stats) {
   );
 
   const byType = stats.byType || {};
+  if (LiveSim.lastMeta.clock.day) {
+    const day = LiveSim.status.day;
+    body.prepend(
+      el("div", { class: "sim-stats-row" }, el("span", {}, "Signal mode"), el("span", {}, LIVE_SIM_SIGNAL_MODES[LiveSim.lastMeta.mode])),
+      el("div", { class: "sim-stats-row" }, el("span", {}, "Simulated"),
+        el("span", {}, `${day ? liveSimHour(day.from) + " to " : "up to "}${liveSimTimeOfDay(LiveSim.lastMeta.t).slice(0, 5)}`)));
+  }
   const typeKeys = Object.keys(byType).filter((k) => byType[k].count > 0);
   if (typeKeys.length) {
     body.append(el("div", { class: "sim-stats-section-title" }, "By vehicle type"));
@@ -1233,18 +1418,19 @@ function showSimStatsModal(stats) {
 /* ---------------- UI wiring ---------------- */
 
 function initLiveSimUI() {
+  liveSimInitSettings();
   $("#liveSimStartBtn").addEventListener("click", liveSimStart);
   liveSimRenderModeHint(); // seed the dropdown's explanation line before the first engine frame arrives
-  $("#liveSimStopBtn").addEventListener("click", liveSimStop);
-  // Once the engine is running, this box no longer just sets the speed it
-  // starts at (liveSimStart already reads it for that) - changing it also
-  // pushes a live setSpeed command, same as the shared "Fast-forward speed"
-  // control (see redlight.js's setSimSpeed) so either control actually
-  // speeds up the running simulation, not just the one that was used first.
-  $("#liveSimSpeedInput").addEventListener("change", () => {
-    const v = parseFloat($("#liveSimSpeedInput").value) || 1;
-    liveSimSendCommand({ cmd: "setSpeed", value: v });
-  });
+  $("#liveSimStopBtn").addEventListener("click", () => liveSimStop());
+  $("#liveSimPauseBtn").addEventListener("click", () => liveSimSendCommand({ cmd: "pause", value: !LiveSim.paused }));
+  // The speed at which the engine works the traffic out, also while it runs.
+  const speedChanged = () => {
+    $("#liveSimSpeedInput").hidden = $("#liveSimSpeedSelect").value !== "custom";
+    liveSimSendCommand({ cmd: "setSpeed", value: liveSimSpeed() });
+    liveSimSaveSettings();
+  };
+  $("#liveSimSpeedSelect").addEventListener("change", speedChanged);
+  $("#liveSimSpeedInput").addEventListener("change", speedChanged);
   // Only reaches a running engine (liveSimStart already reads this select's
   // value for a fresh launch) - see SignalMode in sim_engine.cpp for what
   // each mode actually does.
@@ -1253,11 +1439,14 @@ function initLiveSimUI() {
   });
   // Only reaches a running engine (liveSimStart already reads this select's
   // value for a fresh launch) - see sim_engine.cpp's SimMode. Switching to
-  // "realistic" takes every pre-positioned manifest vehicle off the map
-  // immediately; switching back respawns them from the start of the manifest.
+  // "realistic" takes every simulated vehicle off the map immediately;
+  // switching back goes on with the day from the present time.
   $("#liveSimModeSelect").addEventListener("change", () => {
-    liveSimSendCommand({ cmd: "setSimMode", value: $("#liveSimModeSelect").value });
+    const mode = $("#liveSimModeSelect").value;
     liveSimRenderModeHint();
+    // An engine started for GPS devices has no day of trips to show.
+    if (mode === "simulation" && LiveSim.connected && !LiveSim.lastMeta.clock.day && !LIVE_SIM_RELAY) liveSimStop(true).then(liveSimStart);
+    else liveSimSendCommand({ cmd: "setSimMode", value: mode });
   });
   // Collapses/expands the whole Emergency Control section (create-incident
   // control + the incident card list) - purely a local UI preference, no
@@ -1282,43 +1471,51 @@ function initLiveSimUI() {
   updateLiveSimStatusUI();
 }
 
-function updateLiveSimStatusUI(status) {
-  const startBtn = $("#liveSimStartBtn");
-  const stopBtn = $("#liveSimStopBtn");
-  const statusEl = $("#liveSimStatus");
+function updateLiveSimStatusUI() {
+  const startBtn = $("#liveSimStartBtn"), stopBtn = $("#liveSimStopBtn"), pauseBtn = $("#liveSimPauseBtn"), statusEl = $("#liveSimStatus");
   if (!startBtn || !stopBtn || !statusEl) return;
-
-  const running = status ? !!status.running : LiveSim.engineShouldBeRunning;
-  startBtn.disabled = running;
-  startBtn.textContent = "▶ Start engine";
-  stopBtn.disabled = !running;
-  stopBtn.textContent = "◼ Stop engine";
-
-  if (!running) {
-    statusEl.textContent = "Engine: not running";
-  } else if (LiveSim.connected) {
-    statusEl.textContent = `Engine: running, connected (port ${status ? status.port : LIVE_SIM_PORT})`;
-  } else {
-    statusEl.textContent = "Engine: running, connecting...";
-  }
+  const { running, preparing, error } = LiveSim.status, busy = !!(running || preparing || LiveSim.connected);
+  startBtn.disabled = busy;
+  startBtn.textContent = busy ? "Starting…" : "▶ Start";
+  startBtn.hidden = LiveSim.connected;
+  stopBtn.disabled = !busy;
+  stopBtn.textContent = busy && !LiveSim.connected ? "✕ Cancel" : "◼ Stop";
+  pauseBtn.hidden = !LiveSim.connected || LiveSim.engineSimMode === "realistic";
+  pauseBtn.textContent = LiveSim.paused ? "▶ Resume" : "⏸ Pause";
+  $("#liveSimDay").disabled = busy; // these hold for the whole run
+  $("#liveSimProgress").hidden = !LiveSim.connected;
+  if (!LiveSim.connected) $("#liveSimReadout").textContent = "";
+  const clock = LiveSim.lastMeta.clock || {};
+  statusEl.textContent = preparing ? `${preparing}…`
+    : LiveSim.connected ? (LiveSim.engineSimMode === "realistic" ? "Following live GPS devices" : LiveSim.paused ? "Paused"
+      : clock.warmUntil ? `Filling the roads up to ${liveSimTimeOfDay(clock.warmUntil).slice(0, 5)}…` : "Simulating")
+    : running ? "Loading the map and the trips…" : error ? `Not running: ${error}` : "Not running";
 }
+
+// The engine's clock counts from 05:00.
+function liveSimTimeOfDay(t) { return formatSimClock(5 * 3600 + t); }
 
 function updateLiveSimReadout() {
   const readoutEl = $("#liveSimReadout");
   if (!readoutEl) return;
-  const m = LiveSim.lastMeta;
-  const mins = Math.floor(m.t / 60), secs = Math.floor(m.t % 60);
-  const modeLabel = { default: "default", density: "auto", emergency: "emergency-only" }[m.mode] || m.mode;
-  // Realistic mode has no manifest trips to complete, so the "x/y trips
-  // completed" half of this line is meaningless there - it is replaced with
-  // the count of real devices reporting, which is the only number that moves.
-  if (LiveSim.engineSimMode === "realistic") {
-    readoutEl.textContent = `t=${mins}:${String(secs).padStart(2, "0")} · realistic · `
-      + `${m.liveVehicles || 0} GPS device${(m.liveVehicles || 0) === 1 ? "" : "s"} reporting · signals: ${modeLabel}`;
+  const m = LiveSim.lastMeta, c = m.clock || {}, realistic = LiveSim.engineSimMode === "realistic";
+  const from = c.day && LiveSim.status.day ? (LiveSim.status.day.from - 5) * 3600 : 0;
+  $("#liveSimClock").textContent = realistic ? new Date().toTimeString().slice(0, 8) : c.day ? liveSimTimeOfDay(m.t) : formatSimClock(m.t);
+  $("#liveSimBar").parentElement.hidden = realistic;
+  $("#liveSimBar").style.width = `${c.end ? Math.max(0, Math.min(100, 100 * (m.t - from) / Math.max(1, c.end - from))).toFixed(1) : 0}%`;
+  const behind = c.speed > 0 && !c.warmUntil && c.rate < 0.85 * c.speed;
+  $("#liveSimPace").textContent = realistic || c.paused || !c.rate ? ""
+    : `${c.rate >= 10 ? Math.round(c.rate) : +c.rate.toFixed(c.rate < 2 ? 2 : 1)}× real time${behind ? ", all this computer can do" : ""}`;
+  const modeLabel = LIVE_SIM_SIGNAL_MODES[m.mode] || m.mode;
+  if (realistic) {
+    readoutEl.textContent = `${m.liveVehicles || 0} GPS device${m.liveVehicles === 1 ? "" : "s"} reporting · signals: ${modeLabel}`;
     return;
   }
-  readoutEl.textContent = `t=${mins}:${String(secs).padStart(2, "0")} · ${LiveSim.vehicles.size} active · `
-    + `${m.completed}/${m.total} trips completed · signals: ${modeLabel}`;
+  let speed = 0, sirens = 0;
+  for (const v of LiveSim.vehicles.values()) { speed += v.s; if (v.em) sirens++; }
+  const n = LiveSim.vehicles.size;
+  readoutEl.textContent = `${n.toLocaleString()} on the road at ${n ? Math.round(speed / n) : 0} km/h on average · `
+    + `${m.completed.toLocaleString()} trips done · ${sirens} on an emergency · signals: ${modeLabel}`;
 }
 
 // One-line explanation under the vehicle-source dropdown. Reads from the
@@ -1330,8 +1527,9 @@ function liveSimRenderModeHint() {
   const sel = $("#liveSimModeSelect");
   const mode = sel ? sel.value : "simulation";
   el.textContent = mode === "realistic"
-    ? "No manifest vehicle is spawned, and any already on the map is removed. Only devices reporting GPS through fear_backend appear."
-    : "The engine drives the pre-positioned vehicles from the vehicles.json manifest. Real GPS vehicles still appear alongside them.";
+    ? "Only devices reporting their GPS position appear, at real speed."
+    : "A day of made-up trips, like one run of the test suite. Devices reporting GPS appear among them.";
+  $("#liveSimDay").hidden = $("#liveSimSpeedBlock").hidden = mode === "realistic";
 }
 
 /* ---------------- Rendering ---------------- */
@@ -1356,15 +1554,15 @@ const LIVE_SIM_STYLE = {
 // lane position and turns included, so vehicles are drawn exactly there.
 
 LiveSim.draw = function () {
+  liveSimDrawRoute(); // under the vehicles, so they can be seen driving along it
   if (!LiveSim.vehicles.size) return;
 
-  // Batched by type: one beginPath()+fill() per type instead of per vehicle,
-  // since a fill can cover multiple disjoint quads added to the same path.
   const groups = new Map(); // type -> vehicle[]
   const emergencyVehicles = []; // ambulance/firetruck/police - EMERGENCY_VEHICLE_TYPES
   const waiting = []; // Auto/Density mode's green queue-chain dot - see v.aw (seconds this vehicle has been queued)
   const stuck = []; // stopped >5s - see v.stk
   const liveVehicles = []; // real, GPS-tracked (fear_system_deployable) - see v.live/v.vid
+  const scale = State.view.scale, detailed = VehicleArt.visible(scale);
   for (const v of LiveSim.vehicles.values()) {
     const ty = LIVE_SIM_STYLE[v.ty] ? v.ty : "car";
     let arr = groups.get(ty);
@@ -1377,53 +1575,51 @@ LiveSim.draw = function () {
   }
 
   const halfW = cssW() + 40, halfH = cssH() + 40;
+  const reach = Math.max(40, 12 * scale); // beyond the longest vehicle's end
+  const blink = 1 + Math.floor(Date.now() / 300) % 2; // which half of a light bar is lit
 
+  // Zoomed out a vehicle is a small block: one path and fill per type. Closer
+  // up each is a picture of what it is (vehicle-art.js). Both at the vehicle's
+  // true size, whatever the zoom.
   for (const [ty, arr] of groups) {
     const style = LIVE_SIM_STYLE[ty];
     ctx.beginPath();
     for (const v of arr) {
       const sp = worldToScreen(v.x, v.y);
-      if (sp.x < -40 || sp.x > halfW || sp.y < -40 || sp.y > halfH) continue;
+      if (sp.x < -reach || sp.x > cssW() + reach || sp.y < -reach || sp.y > cssH() + reach) continue;
       const tip = worldToScreen(v.x + Math.cos(v.h), v.y + Math.sin(v.h));
       const dx = tip.x - sp.x, dy = tip.y - sp.y;
+      if (detailed) {
+        VehicleArt.draw(ctx, ty, sp.x, sp.y, Math.atan2(dy, dx), scale,
+          { length: v.l, width: v.w, paint: VehicleArt.paintOf(ty, v.id), flash: v.em ? blink : 0, dpr });
+        continue;
+      }
       const dlen = Math.max(1e-6, Math.hypot(dx, dy));
       const ux = dx / dlen, uy = dy / dlen;     // forward unit vector, screen space
       const px = -uy, py = ux;                   // perpendicular (left) unit vector
-
-      // Pure world-metres * scale, no min/max pixel clamp - a clamp here
-      // would make every vehicle the same on-screen size regardless of zoom
-      // once past its floor/ceiling, i.e. exactly the "non-scalable, looks
-      // bigger than it really is when zoomed out" bug reported against the
-      // previous version of this code.
-      const hl = ((v.l || style.length) / 2) * State.view.scale;
-      const hw = ((v.w || style.width) / 2) * State.view.scale;
-
-      const c1x = sp.x + ux * hl + px * hw, c1y = sp.y + uy * hl + py * hw;
-      const c2x = sp.x + ux * hl - px * hw, c2y = sp.y + uy * hl - py * hw;
-      const c3x = sp.x - ux * hl - px * hw, c3y = sp.y - uy * hl - py * hw;
-      const c4x = sp.x - ux * hl + px * hw, c4y = sp.y - uy * hl + py * hw;
-      ctx.moveTo(c1x, c1y);
-      ctx.lineTo(c2x, c2y);
-      ctx.lineTo(c3x, c3y);
-      ctx.lineTo(c4x, c4y);
+      const hl = ((v.l || style.length) / 2) * scale;
+      const hw = ((v.w || style.width) / 2) * scale;
+      ctx.moveTo(sp.x + ux * hl + px * hw, sp.y + uy * hl + py * hw);
+      ctx.lineTo(sp.x + ux * hl - px * hw, sp.y + uy * hl - py * hw);
+      ctx.lineTo(sp.x - ux * hl - px * hw, sp.y - uy * hl - py * hw);
+      ctx.lineTo(sp.x - ux * hl + px * hw, sp.y - uy * hl + py * hw);
       ctx.closePath();
     }
     ctx.fillStyle = style.color;
     ctx.fill();
   }
 
-  // Emergency-capable vehicles (ambulance/firetruck/police -
-  // EMERGENCY_VEHICLE_TYPES) get a marker on top so they read as distinct
-  // even at a glance among a dense crowd of same-colored ordinary vehicles -
-  // cheap since they're only ever a small fraction of the fleet. An idle one
-  // (not currently dispatched) gets a plain white centre dot, same treatment
-  // ambulances always got. One actually responding (v.em - see
-  // sim_engine.cpp's Vehicle::emergency) instead gets two small dots either
-  // side of its centreline that swap red/blue on a fast wall-clock toggle -
-  // the alternating light-bar look a real emergency vehicle runs while
-  // responding, a much stronger "look here" signal than a single dot, and
-  // (per the project ask) applied to any of the 3 types, not just ambulance.
-  if (emergencyVehicles.length) {
+  // Zoomed out, emergency vehicles (ambulance, fire engine, police) get a mark
+  // on top: a white dot, or while on an emergency a ring and two dots that
+  // swap red and blue. Closer up their pictures have a light bar that does.
+  if (emergencyVehicles.length && !detailed) {
+    for (const v of emergencyVehicles) {
+      if (!v.em) continue;
+      const sp = worldToScreen(v.x, v.y);
+      if (sp.x < -40 || sp.x > halfW || sp.y < -40 || sp.y > halfH) continue;
+      ctx.beginPath(); ctx.arc(sp.x, sp.y, 7, 0, Math.PI * 2);
+      ctx.lineWidth = 3; ctx.strokeStyle = blink === 1 ? "#ff2222" : "#2f6fff"; ctx.stroke();
+    }
     ctx.beginPath();
     let anyIdle = false;
     for (const v of emergencyVehicles) {
@@ -1437,11 +1633,7 @@ LiveSim.draw = function () {
     }
     if (anyIdle) { ctx.fillStyle = "#ffffff"; ctx.fill(); }
 
-    // Wall-clock toggle (no bearing on the simulation itself, same "client-
-    // side nicety) - side===1 and
-    // side===-1 swap which color they draw every ~300ms, producing the
-    // alternating strobe.
-    const flip = Math.floor(Date.now() / 300) % 2 === 0;
+    const flip = blink === 1;
     for (const side of [1, -1]) {
       ctx.beginPath();
       let any = false;
@@ -1679,31 +1871,56 @@ function liveSimDrawIncidents() {
   }
 }
 
-// Selected vehicle's full planned route (server-resolved, requested once on
-// selection - see liveSimSelectVehicle) as a dashed line, plus a highlight
-// ring around the vehicle's own current position so it's easy to keep track
-// of among a dense crowd of same-colored vehicles.
+// The way of an emergency vehicle, given as points on screen: a neon green line
+// with a dark edge and a glow, so it stands out from every road and area
+// colour. Light dashes run along it towards its end.
+function drawEmergencyPath(points) {
+  if (points.length < 2) return;
+  const w = Math.max(7, Math.min(13, 2.4 * State.view.scale));
+  ctx.save();
+  ctx.lineCap = ctx.lineJoin = "round";
+  ctx.beginPath();
+  points.forEach((p, i) => { if (i) ctx.lineTo(p.x, p.y); else ctx.moveTo(p.x, p.y); });
+  for (const [width, colour] of [[w + 16, "rgba(57,255,20,0.22)"], [w + 9, "rgba(57,255,20,0.35)"], [w + 4, "#0b2a12"], [w, "#39ff14"]]) {
+    ctx.lineWidth = width; ctx.strokeStyle = colour; ctx.stroke();
+  }
+  ctx.lineWidth = Math.max(2, w * 0.28); ctx.strokeStyle = "#ffffff";
+  ctx.setLineDash([w * 1.4, w * 3]); ctx.lineDashOffset = -(performance.now() / 14) % (w * 4.4);
+  ctx.stroke(); ctx.setLineDash([]);
+  const end = points[points.length - 1];
+  ctx.beginPath(); ctx.arc(end.x, end.y, w + 3, 0, Math.PI * 2); ctx.fillStyle = "#39ff14"; ctx.fill();
+  ctx.lineWidth = 3; ctx.strokeStyle = "#0b2a12"; ctx.stroke();
+  ctx.beginPath(); ctx.arc(end.x, end.y, w * 0.4, 0, Math.PI * 2); ctx.fillStyle = "#0b2a12"; ctx.fill();
+  ctx.restore();
+}
+
+// The selected vehicle's way (asked for on selection and every second since):
+// neon for an emergency, a yellow dashed line for anybody else. What it has
+// driven already is only a thin line.
+function liveSimDrawRoute() {
+  const v = LiveSim.vehicles.get(LiveSim.selectedId);
+  if (!v || !LiveSim.selectedRoute || LiveSim.selectedRoute.length < 2) return;
+  const { driven, ahead } = liveSimSplitRoute(v);
+  const toScreen = (pts) => pts.map((p) => worldToScreen(p[0], p[1]));
+  const line = (pts, width, colour, dash) => {
+    ctx.beginPath();
+    toScreen(pts).forEach((p, i) => { if (i) ctx.lineTo(p.x, p.y); else ctx.moveTo(p.x, p.y); });
+    ctx.setLineDash(dash); ctx.lineWidth = width; ctx.strokeStyle = colour;
+    ctx.stroke();
+  };
+  ctx.save();
+  ctx.lineCap = ctx.lineJoin = "round";
+  line(driven, 3, v.em ? "#0b7a24" : "#b8860b", [2, 7]);
+  if (!v.em) { line(ahead, 7, "#1a1a2e", []); line(ahead, 4, "#ffd166", [9, 8]); }
+  ctx.restore();
+  if (v.em) drawEmergencyPath(toScreen(ahead));
+}
+
+// The selected vehicle's driver's field of view, and a ring around it so it is
+// easy to keep track of in a crowd.
 function liveSimDrawSelection() {
-  if (LiveSim.selectedId == null) return;
   const v = LiveSim.vehicles.get(LiveSim.selectedId);
   if (!v) return;
-
-  if (LiveSim.selectedRoute && LiveSim.selectedRoute.length >= 2) {
-    ctx.save();
-    ctx.strokeStyle = "#ffd166";
-    ctx.lineWidth = 3;
-    ctx.lineCap = "round";
-    ctx.lineJoin = "round";
-    ctx.setLineDash([9, 6]);
-    ctx.globalAlpha = 0.9;
-    ctx.beginPath();
-    LiveSim.selectedRoute.forEach((pt, i) => {
-      const sp = worldToScreen(pt[0], pt[1]);
-      if (i === 0) ctx.moveTo(sp.x, sp.y); else ctx.lineTo(sp.x, sp.y);
-    });
-    ctx.stroke();
-    ctx.restore();
-  }
 
   const sp = worldToScreen(v.x, v.y);
   // The selected driver's visual cone, from the front of the vehicle.
@@ -1728,10 +1945,9 @@ function liveSimDrawSelection() {
   }
   ctx.save();
   ctx.beginPath();
-  ctx.arc(sp.x, sp.y, Math.max(9, 7 * (State.view.scale / 8)), 0, Math.PI * 2);
-  ctx.strokeStyle = "#ffd166";
-  ctx.lineWidth = 2.5;
-  ctx.stroke();
+  ctx.arc(sp.x, sp.y, Math.max(11, 0.75 * (v.l || 4.5) * State.view.scale), 0, Math.PI * 2);
+  ctx.strokeStyle = "#1a1a2e"; ctx.lineWidth = 5; ctx.stroke();
+  ctx.strokeStyle = v.em ? "#39ff14" : "#ffd166"; ctx.lineWidth = 2.5; ctx.stroke();
   ctx.restore();
 }
 

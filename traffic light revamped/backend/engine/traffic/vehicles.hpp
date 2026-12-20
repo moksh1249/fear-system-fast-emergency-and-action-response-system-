@@ -94,14 +94,14 @@ static void joinJunctionHops(const RoadGraph& rg, std::vector<RouteStep>& steps)
 // (see sim_engine.cpp's handleCommand::triggerEmergency) - both genuinely
 // want the STATIC shortest path (an ambulance mid-response isn't rerouting
 // around traffic, and a spawn has no live data yet anyway). See
-// liveWeightedRoute below for the live-traffic-aware version an ordinary
+// LiveRouter (live_routes.hpp) for the live-traffic-aware version an ordinary
 // vehicle's periodic reroute uses instead. See road_graph.hpp's file header
 // for why every hop is guaranteed resolvable against RoadGraph.
 static std::vector<RouteStep> resolveRoute(const RoadGraph& rg, const ChGraph& chg, const std::string& startId, const std::string& endId, std::string& err) {
     std::vector<ChSeed> ss = plainNodeSeeds(chg, startId);
     std::vector<ChSeed> es = plainNodeSeeds(chg, endId);
     if (ss.empty() || es.empty()) { err = "start/end node not in CH graph"; return {}; }
-    ChQueryResult res = runChQuery(chg, ss, es);
+    ChQueryResult res = runChQuery(chg, ss, es, false);
     if (!res.found) { err = "no route found between " + startId + " and " + endId; return {}; }
 
     std::vector<int> rgPath;
@@ -149,7 +149,7 @@ static std::vector<RouteStep> resolveRoute(const RoadGraph& rg, const ChGraph& c
 // is comfortably fast enough without needing an A* heuristic. Returns the
 // same RouteStep shape resolveRoute does, so callers splice it on exactly
 // the same way handleCommand::triggerEmergency already does.
-// Same live-traffic edge cost liveWeightedRoute's Dijkstra uses internally,
+// Same live-traffic edge cost LiveRouter uses internally,
 // hoisted out so a caller can also price an EXISTING route's remaining
 // steps on the same scale (see liveWeightedRemainingCost) - what makes it
 // possible to ask "is switching actually worth it", not just "does the
@@ -167,96 +167,18 @@ static double liveEdgeCost(const RoadGraph& rg, bool isJunction, int edgeIndex, 
     // traffic costs what it really does: at the old 2 m/s a stopped 17 m link
     // looked like 8.5 s of delay, nobody stuck in a gridlocked one-way ring
     // ever found it worth taking another exit, and the ring never cleared.
-    // Capped at 1.5x the limit, the fastest liveWeightedRoute's estimate allows for.
+    // Capped at 1.5x the limit, the fastest LiveRouter's estimate allows for.
     return ce.lengthM / std::max(0.25, std::min(liveSpeed, 1.5 * ce.freeFlowSpeedMps));
 }
 
 // Live-weighted cost of an already-resolved route's steps from fromIdx
 // onward - used by sim_engine.cpp's reroute step to compare "stick with the
-// current plan" against a freshly-queried liveWeightedRoute on the exact
+// current plan" against a freshly-queried LiveRouter on the exact
 // same scale, since both are priced with liveEdgeCost.
 static double liveWeightedRemainingCost(const RoadGraph& rg, const std::vector<RouteStep>& route, size_t fromIdx) {
     double cost = 0.0;
     for (size_t k = fromIdx; k < route.size(); ++k) cost += liveEdgeCost(rg, route[k].isJunction, route[k].edgeIndex);
     return cost;
-}
-
-// A* rather than plain Dijkstra: straight-line distance at the fastest speed
-// any edge allows can never overestimate the remaining cost, so the route
-// found is still the cheapest. The work arrays are kept between calls (one
-// set per thread) and only the touched entries are reset, since a day-long
-// run makes hundreds of thousands of reroutes.
-// maxCost: only a route cheaper than this is wanted (a reroute must beat the
-// current plan clearly), so nothing that cannot get under it is explored and
-// an empty route comes back when none can.
-// liveSpeeds: a copy of rg.chainEdgeLiveSpeed to price edges with, for a
-// search running while the simulation goes on (nullptr = the live values).
-// Fastest any edge can be, for the straight-line part of the estimate.
-static double liveRouteTopSpeed(const RoadGraph& rg) {
-    double v = 2.0;
-    for (const auto& ce : rg.chainEdges) v = std::max(v, 1.5 * ce.freeFlowSpeedMps);
-    for (const auto& je : rg.junctionEdges) v = std::max(v, je.speedMps);
-    return v;
-}
-
-static std::vector<RouteStep> liveWeightedRoute(const RoadGraph& rg, const std::string& startId, const std::string& destId, std::string& err, double* outCost = nullptr, double maxCost = 1e30,
-                                                 const std::vector<float>* liveSpeeds = nullptr) {
-    auto sIt = rg.indexOf.find(startId), dIt = rg.indexOf.find(destId);
-    if (sIt == rg.indexOf.end() || dIt == rg.indexOf.end()) { err = "start/end node not in road graph"; return {}; }
-    int start = sIt->second, dest = dIt->second;
-    if (start == dest) return {};
-
-    const double INF = 1e30;
-    const size_t n = rg.nodeId.size();
-    thread_local const RoadGraph* forGraph = nullptr;
-    thread_local double topSpeed = 1.0;
-    thread_local std::vector<double> dist;
-    thread_local std::vector<int> cameFrom;
-    thread_local std::vector<OutEdgeRef> cameEdge;
-    thread_local std::vector<int> touched;
-    if (forGraph != &rg || dist.size() != n) {
-        forGraph = &rg; topSpeed = liveRouteTopSpeed(rg);
-        dist.assign(n, INF); cameFrom.assign(n, -1); cameEdge.assign(n, {false, -1});
-    }
-    for (int i : touched) { dist[i] = INF; cameFrom[i] = -1; }
-    touched.clear();
-    const double dx0 = rg.nodeX[dest], dy0 = rg.nodeY[dest];
-    auto h = [&](int i) { return std::hypot(rg.nodeX[i] - dx0, rg.nodeY[i] - dy0) / topSpeed; };
-
-    using PQItem = std::pair<double, int>; // (cost so far + estimate, node)
-    std::priority_queue<PQItem, std::vector<PQItem>, std::greater<PQItem>> pq;
-    dist[start] = 0.0; touched.push_back(start);
-    if (h(start) >= maxCost) { err = "no route under the cost limit"; return {}; }
-    pq.push({h(start), start});
-    while (!pq.empty()) {
-        auto [f, u] = pq.top();
-        pq.pop();
-        if (f > dist[u] + h(u) + 1e-9) continue; // stale entry, already improved
-        if (u == dest) break;
-        for (const OutEdgeRef& oe : rg.outAdj[u]) {
-            int v = oe.isJunction ? rg.junctionEdges[oe.index].to : rg.chainEdges[oe.index].to;
-            double nd = dist[u] + liveEdgeCost(rg, oe.isJunction, oe.index, liveSpeeds);
-            if (nd < dist[v] && nd + h(v) < maxCost) {
-                if (dist[v] >= INF) touched.push_back(v);
-                dist[v] = nd;
-                cameFrom[v] = u;
-                cameEdge[v] = oe;
-                pq.push({nd + h(v), v});
-            }
-        }
-    }
-    if (dist[dest] >= maxCost) { err = "no live-weighted route found between " + startId + " and " + destId; return {}; }
-    if (outCost) *outCost = dist[dest];
-
-    std::vector<RouteStep> steps;
-    for (int cur = dest; cur != start; cur = cameFrom[cur]) {
-        const OutEdgeRef& oe = cameEdge[cur];
-        double len = oe.isJunction ? rg.junctionEdges[oe.index].lengthM : rg.chainEdges[oe.index].lengthM;
-        steps.push_back({oe.isJunction, oe.index, len});
-    }
-    std::reverse(steps.begin(), steps.end());
-    joinJunctionHops(rg, steps);
-    return steps;
 }
 
 // Nearest RoadGraph node with at least one outgoing edge (a real routable
@@ -471,6 +393,7 @@ struct DriverProfile {
     double speedFactor = 1.0;       // of the speed limit
     double visionRangeM = 80.0;     // how far ahead they take traffic in
     double visionHalfAngle = 1.05;  // half the visual cone while driving, radians
+    double visionCos = std::cos(1.05); // and its cosine
     double reactionSec = 1.0;       // moving off after a light or gap opens
     double laneBias = 0.0;          // habitual position within the lane, -1..1
 };
@@ -498,6 +421,7 @@ static DriverProfile makeDriver(const TripSpec& trip) {
     if (t.vehicleType == "bus" || t.vehicleType == "truck") d.speedFactor *= 0.85;
     d.visionRangeM = 65.0 + 50.0 * hash01(t.id, 22);
     d.visionHalfAngle = 0.95 + 0.25 * hash01(t.id, 23);
+    d.visionCos = std::cos(d.visionHalfAngle);
     d.reactionSec = t.responseTimeSec > 0 ? std::max(0.4, std::min(2.0, t.responseTimeSec)) : 1.3 - 0.6 * d.aggressiveness;
     d.laneBias = 2.0 * hash01(t.id, 24) - 1.0;
     return d;
@@ -513,8 +437,8 @@ struct Crossing {
     bool valid = false;
     size_t idx = 0;        // route step
     int junction = -1, edge = -1;
-    JPath path;
     double latIn = 0, latOut = 0, prog = 0, enteredAt = 0;
+    JPath path;
 };
 
 // Running totals for one trip, for the test-suite report (day_report.hpp).
@@ -526,14 +450,36 @@ struct TripRecord {
 };
 
 struct Vehicle {
-    int id = -1;
-    int tripIdx = -1;                 // which TripSpec this slot is driving (-1 for a GPS-tracked vehicle)
-    TripRecord rec;
-    std::string vehicleType;
+    // First what is looked at for every vehicle on every tick, the driver's own
+    // and what others see of it: together it fits a few cache lines. The comments
+    // further down explain the less obvious ones where their group is.
+    double distAlongEdge = 0.0;
+    double speed = 0.0;
+    double accel = 0.0;
+    bool active = false;
+    double lat = 0.0, latTarget = 0.0, latVel = 0.0;
     double length = 4.5, width = 1.8, maxSpeedMps = 38.9;
-    double aMax = 2.5, bComfort = 3.0, headwayT = 1.4, minGap = 2.0;
     std::vector<RouteStep> route;
     size_t routeIdx = 0;
+    size_t nextJ = 0;                 // route step, 0 = none near
+    double nodeDist = 1e9, stopDist = 1e9; // front bumper to the junction node / stop line
+    int blinker = 0;                  // +1 left, -1 right while moving across
+    bool overtaking = false;          // out on the oncoming side
+    bool headOn = false;              // stopped by somebody coming the other way
+    bool admitted = false;            // has the right to cross
+    bool redAhead = false;
+    bool inCrossing = false;          // any part of it still in a junction: one of `cross` is valid
+    bool emergency = false;
+    int emergencyPhase = 0;
+    bool externallyTracked = false;
+    double stoppedDurationSec = 0.0;
+    int id = -1;
+    int tripIdx = -1;                 // which TripSpec this slot is driving (-1 for a GPS-tracked vehicle)
+    double fx = 0, fy = 0, rx = 0, ry = 0, cx = 0, cy = 0, heading = 0; // on the map: front and rear bumper, centre
+    double placedDist = -1.0, placedLat = 0.0; size_t placedIdx = 0;    // where it was when those were worked out (-1: redo them)
+    TripRecord rec;
+    std::string vehicleType;
+    double aMax = 2.5, bComfort = 3.0, headwayT = 1.4, minGap = 2.0;
     DriverProfile driver;
     double frustration = 0.0;         // 0..1, builds up while held back - see DriverProfile
     Act act = Act::Cruising;
@@ -541,30 +487,14 @@ struct Vehicle {
 
     // Position across the road: metres from the centre of this direction's
     // carriageway, + = left. Moves continuously towards latTarget.
-    double lat = 0.0, latTarget = 0.0, latVel = 0.0;
     double nextLaneEvalAt = 0.0;      // next time the driver reconsiders their position
-    int blinker = 0;                  // +1 left, -1 right while moving across
-    bool overtaking = false;          // out on the oncoming side
-    bool headOn = false;              // stopped by somebody coming the other way
     int overtakeVi = -1;
     double wedged = 0.0;              // seconds spent face to face with somebody who cannot move either
-    Crossing cross[2];                // [0] latest junction, [1] the one before (its tail may still be in it)
 
     // Next junction ahead, refreshed every tick (see TrafficModel::planJunctions)
-    size_t nextJ = 0;                 // route step, 0 = none near
-    double nodeDist = 1e9, stopDist = 1e9; // front bumper to the junction node / stop line
-    JPath plan; double planOut = 0.0; // intended path through it
-    bool admitted = false;            // has the right to cross
     double goAt = 0.0;                // reaction delay after being admitted
     double junctionSpeed = 1e9;
-    bool redAhead = false;
 
-    // World placement, refreshed every tick: front and rear bumper, centre.
-    double fx = 0, fy = 0, rx = 0, ry = 0, cx = 0, cy = 0, heading = 0;
-    double distAlongEdge = 0.0;
-    double speed = 0.0;
-    double accel = 0.0;
-    bool active = false;
     double spawnSimTime = 0.0;
     double waitTimeSec = 0.0;
     double arrivalAtStopLineTime = -1.0;
@@ -579,8 +509,6 @@ struct Vehicle {
     // incident, 2 = incident reached, en route to the home depot - see
     // sim_engine.cpp's main loop edge-transition step for how a vehicle
     // moves from phase 1 to 2 instead of just ending its trip.
-    bool emergency = false;
-    int emergencyPhase = 0;
     double dispatchTime = -1.0, incidentArrivalTime = -1.0;
     std::string homeAmenityId; // copied from TripSpec at spawn - depot lookup for the phase 1->2 handoff
 
@@ -591,12 +519,12 @@ struct Vehicle {
     double autoDotSince = -1.0;
 
     // Live-traffic rerouting ("the CH path is a suggestion, not gospel" -
-    // see sim_engine.cpp's reroute step and liveWeightedRoute below).
+    // see sim_engine.cpp's reroute step and live_routes.hpp).
     // destNodeId is copied from TripSpec at spawn so a mid-trip reroute
     // always still terminates at the originally-planned destination - it
     // never invents a new trip, only a fresh PATH to the same one.
     // nextRerouteAt/nextStuckRerouteAt are staggered per-vehicle at spawn so
-    // the whole fleet doesn't hit liveWeightedRoute's Dijkstra in the same
+    // the whole fleet doesn't hit LiveRouter in the same
     // tick; nextStuckRerouteAt additionally throttles the stuck-triggered
     // immediate reroute (see sim_engine.cpp's stuck-detection step) so a
     // vehicle stuck with genuinely no better alternative doesn't retry every
@@ -613,14 +541,18 @@ struct Vehicle {
     // and buildStateJson's "stk"/stuckNow/stuckTotal reporting. stuckCounted
     // latches so the once-ever "stuckTotal" tally counts distinct vehicles
     // that were EVER stuck, not repeated stop/go episodes at the same light.
-    double stoppedDurationSec = 0.0;
     bool stuckCounted = false;
 
     // Live-tracked ("real") vehicle: position only ever comes from GPS fixes
     // (handleCommand's liveVehicleUpdate), never from the driver model. Other
     // drivers and density signals still see and react to it.
-    bool externallyTracked = false;
     std::string externalVehicleId;
     double lastReportedLat = 0.0, lastReportedLon = 0.0;
     double lastGpsUpdateSimTime = -1e18;
+
+    // Last the big ones, only needed near a junction.
+    double planOut = 0.0;             // where across the exit road the intended path comes out
+    JPath plan;                       // intended path through the next junction
+    int planEdge = -1; double planLatIn = 0.0, planLatOut = 0.0; // what it was drawn for
+    Crossing cross[2];                // [0] latest junction, [1] the one before (its tail may still be in it)
 };

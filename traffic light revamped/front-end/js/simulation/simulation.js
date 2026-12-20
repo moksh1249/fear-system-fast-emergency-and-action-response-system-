@@ -423,7 +423,7 @@ async function boot() {
   updateTimersButton();
   updateBuildingsButton();
   updateAmenitiesButton();
-  initSimControlsUI();
+  updateExternalControlStatus();
   if (typeof initLiveSimUI === "function") initLiveSimUI();
   updateRotationReadout();
   initResizablePanel($("#inspector"), "inspectorWidth");

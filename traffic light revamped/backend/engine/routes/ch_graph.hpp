@@ -198,25 +198,35 @@ struct ChQueryResult {
 // unwound back to a real seed node instead of a single s/t.
 struct ChSeed { int node; double dist; };
 
-inline ChQueryResult runChQuery(const ChGraph& g, const std::vector<ChSeed>& startSeeds, const std::vector<ChSeed>& endSeeds) {
+// explain: also report everything the search looked at (for the map's route
+// demonstration). Without it only the route comes back, many times sooner.
+inline ChQueryResult runChQuery(const ChGraph& g, const std::vector<ChSeed>& startSeeds, const std::vector<ChSeed>& endSeeds, bool explain = true) {
     ChQueryResult res;
     int n = g.n;
 
     const double INF = std::numeric_limits<double>::infinity();
-    std::vector<double> distF(n, INF), distB(n, INF);
-    std::vector<char> doneF(n, 0), doneB(n, 0);
-    std::vector<int> parentF(n, -1), parentB(n, -1);
-    std::vector<int> viaF(n, -2), viaB(n, -2);
+    // Kept between searches (one set per thread); only what the last one
+    // touched is reset.
+    struct Work { std::vector<double> dist; std::vector<char> done; std::vector<int> parent, via, touched; };
+    static thread_local Work wf, wb;
+    for (Work* w : {&wf, &wb}) {
+        if ((int)w->dist.size() != n) { w->dist.assign(n, INF); w->done.assign(n, 0); w->parent.assign(n, -1); w->via.assign(n, -2); w->touched.clear(); }
+        for (int u : w->touched) { w->dist[u] = INF; w->done[u] = 0; w->parent[u] = -1; w->via[u] = -2; }
+        w->touched.clear();
+    }
+    auto &distF = wf.dist, &distB = wb.dist;
+    auto &doneF = wf.done, &doneB = wb.done;
+    auto &parentF = wf.parent, &parentB = wb.parent, &viaF = wf.via, &viaB = wb.via;
 
     using QE = std::pair<double, int>;
     std::priority_queue<QE, std::vector<QE>, std::greater<>> pqF, pqB;
     std::unordered_set<int> startSeedNodes, endSeedNodes;
     for (auto& sd : startSeeds) {
-        if (sd.dist < distF[sd.node]) { distF[sd.node] = sd.dist; pqF.push({sd.dist, sd.node}); }
+        if (sd.dist < distF[sd.node]) { wf.touched.push_back(sd.node); distF[sd.node] = sd.dist; pqF.push({sd.dist, sd.node}); }
         startSeedNodes.insert(sd.node);
     }
     for (auto& sd : endSeeds) {
-        if (sd.dist < distB[sd.node]) { distB[sd.node] = sd.dist; pqB.push({sd.dist, sd.node}); }
+        if (sd.dist < distB[sd.node]) { wb.touched.push_back(sd.node); distB[sd.node] = sd.dist; pqB.push({sd.dist, sd.node}); }
         endSeedNodes.insert(sd.node);
     }
 
@@ -232,11 +242,12 @@ inline ChQueryResult runChQuery(const ChGraph& g, const std::vector<ChSeed>& sta
                 progressed = true;
                 if (!doneF[u]) {
                     doneF[u] = 1;
-                    res.exploredForward.push_back(u);
+                    if (explain) res.exploredForward.push_back(u);
                     if (doneB[u] && distF[u] + distB[u] < best) { best = distF[u] + distB[u]; meet = u; }
                     for (auto& e : g.up[u]) {
                         double nd = d + e.w;
                         if (nd < distF[e.to]) {
+                            wf.touched.push_back(e.to);
                             distF[e.to] = nd;
                             parentF[e.to] = u;
                             viaF[e.to] = e.via;
@@ -255,11 +266,12 @@ inline ChQueryResult runChQuery(const ChGraph& g, const std::vector<ChSeed>& sta
                 progressed = true;
                 if (!doneB[u]) {
                     doneB[u] = 1;
-                    res.exploredBackward.push_back(u);
+                    if (explain) res.exploredBackward.push_back(u);
                     if (doneF[u] && distF[u] + distB[u] < best) { best = distF[u] + distB[u]; meet = u; }
                     for (auto& e : g.down[u]) {
                         double nd = d + e.w;
                         if (nd < distB[e.to]) {
+                            wb.touched.push_back(e.to);
                             distB[e.to] = nd;
                             parentB[e.to] = u;
                             viaB[e.to] = e.via;

@@ -6,7 +6,7 @@
 #testSuiteSection select { margin-bottom: 6px; }
 
 #testSuitePanel {
-  --ts-s1: #4361ee; --ts-s2: #f77f00; --ts-s3: #06a77d;
+  --ts-s1: #4361ee; --ts-s2: #f77f00; --ts-s3: #06a77d; --ts-s4: #b5179e;
   position: absolute; inset: 0; z-index: 8;
   display: flex; flex-direction: column;
   background: var(--bg); color: var(--text);
@@ -57,6 +57,8 @@
 .ts-swatch.s1, .ts-fill.s1 { background: var(--ts-s1); }
 .ts-swatch.s2, .ts-fill.s2 { background: var(--ts-s2); }
 .ts-swatch.s3, .ts-fill.s3 { background: var(--ts-s3); }
+.ts-swatch.s4, .ts-fill.s4 { background: var(--ts-s4); }
+.ts-engine { margin: 16px 0 -4px; padding-top: 10px; border-top: 2px solid var(--border); font-weight: 700; }
 .ts-more { margin: 4px 0 12px; }
 .ts-more summary { cursor: pointer; font-weight: 700; padding: 4px 0; }
 .ts-more[open] summary { margin-bottom: 8px; }
@@ -91,11 +93,19 @@
 .ts-fill { height: 100%; border-right: 2px solid var(--border); transition: width .6s; }
 .ts-fill[style*="width:0"] { border-right: 0; }
 .ts-eta { margin-top: 12px; font-weight: 700; }
-.ts-log { max-height: 160px; overflow: auto; font: 11px/1.4 Consolas, monospace; background: #1a1a2e; color: #f5f0e8; padding: 8px; border-radius: 4px; white-space: pre-wrap; margin: 0; }
+.ts-mode-foot { display: flex; align-items: flex-start; gap: 8px; }
+.ts-mode-foot .ts-hint { flex: 1; }
+.ts-live { flex-shrink: 0; background: var(--warning); color: var(--text); white-space: nowrap; }
+.ts-cutoff { background: #fffbea; }
+.ts-cutoff .ts-btn { align-self: flex-start; }
+.ts-cutoff .ts-field:last-child { margin-bottom: 0; }
+.ts-log-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-weight: 700; margin-bottom: 10px; overflow-wrap: anywhere; }
+.ts-log-head .ts-btn { flex-shrink: 0; }
+.ts-log { height: 220px; resize: vertical; overflow: auto; font: 11px/1.4 Consolas, monospace; background: #1a1a2e; color: #f5f0e8; padding: 8px; border-radius: 4px; white-space: pre-wrap; margin: 0; }
 
 .ts-viewbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .ts-viewbar select { width: auto !important; min-width: 240px; max-width: 520px; flex: 1; }
-.ts-viewbar select.ts-day { min-width: 150px; max-width: 230px; }
+.ts-viewbar select.ts-day, .ts-viewbar select.ts-engine-view { min-width: 150px; max-width: 230px; }
 .ts-viewbar [hidden] { display: none; }
 .ts-add { display: flex; gap: 8px; align-items: center; }
 #testSuitePanel .ts-add input { width: 64px; }

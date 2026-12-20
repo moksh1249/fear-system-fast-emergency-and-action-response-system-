@@ -1,0 +1,6 @@
+
+local_secrets.json
+fear.db*
+*.log
+logs/
+DEMO_CREDENTIALS.md

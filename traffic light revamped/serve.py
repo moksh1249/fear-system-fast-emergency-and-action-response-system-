@@ -23,6 +23,8 @@ import http.server
 import importlib.util
 import json
 import os
+import random
+import re
 import shutil
 import socket
 import socketserver
@@ -30,6 +32,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.parse
 import urllib.request
 import uuid
 import webbrowser
@@ -93,11 +96,17 @@ SIM_DIR = os.path.join(BACKEND_DIR, "engine", "traffic")
 SIM_SRC = os.path.join(SIM_DIR, "sim_engine.cpp")
 SIM_EXE = os.path.join(SIM_DIR, "sim_engine.exe" if os.name == "nt" else "sim_engine")
 SIM_VEHICLES_PATH = os.path.join(MAPS_DIR, "vehicles", "vehicles.json")
+SIM_DAY_DIR = os.path.join(MAPS_DIR, "vehicles", "day")  # the day of trips made for the simulation page
+SIM_TRIP_GENERATOR = os.path.join(BACKEND_DIR, "tools", "traffic", "generate_vehicles.py")
+SIM_WARM_UP_SEC = 900  # simulated before the hours asked for, so they don't begin on empty roads
 SIM_LOG_PATH = os.path.join(SIM_DIR, "sim_engine.log")
 SIM_DEFAULT_PORT = 8766
 
 SIM_ENGINE_PROC = None   # subprocess.Popen | None
 SIM_ENGINE_PORT = None
+SIM_ENGINE_DAY = None    # settings of the day it is running, if any
+SIM_PREPARING = None     # {"message", "proc"} while a day is being planned for it
+SIM_ERROR = None         # why the last start failed, if it did after start_sim_engine returned
 _sim_lock = threading.Lock()
 
 
@@ -139,14 +148,69 @@ def sim_engine_status():
     """Polls the tracked subprocess (if any) and reports its live state.
     Also clears SIM_ENGINE_PROC if the process has exited on its own (ran to
     --sim-seconds, or crashed) so a stale handle doesn't linger."""
-    global SIM_ENGINE_PROC, SIM_ENGINE_PORT
+    global SIM_ENGINE_PROC, SIM_ENGINE_PORT, SIM_ENGINE_DAY, SIM_ERROR
     with _sim_lock:
         if SIM_ENGINE_PROC is not None and SIM_ENGINE_PROC.poll() is not None:
+            if SIM_ENGINE_PROC.returncode:  # it did not end by itself: its log says why
+                with open(SIM_LOG_PATH, encoding="utf-8", errors="replace") as f:
+                    SIM_ERROR = "the engine stopped: " + (f.read().strip().splitlines() or ["no reason given"])[-1][:300]
+            SIM_ENGINE_DAY = None
             SIM_ENGINE_PROC = None
             SIM_ENGINE_PORT = None
         running = SIM_ENGINE_PROC is not None
         return {"running": running, "port": SIM_ENGINE_PORT if running else None,
-                "pid": SIM_ENGINE_PROC.pid if running else None}
+                "pid": SIM_ENGINE_PROC.pid if running else None, "day": SIM_ENGINE_DAY,
+                "preparing": SIM_PREPARING["message"] if SIM_PREPARING else None, "error": SIM_ERROR}
+
+
+def sim_day_settings(opts):
+    """The day asked for on the simulation page, checked. The same settings as a
+    test run of one day, and the same trips for the same seed."""
+    try:
+        day = {"tripsPerDay": int(opts.get("tripsPerDay") or 100000), "from": float(opts.get("from", 5)), "to": float(opts.get("to", 23)),
+               "city": str(opts.get("city") or "all").strip(), "commuteShare": float(opts.get("commuteShare", 0.6)),
+               "incidentsPerHour": float(opts.get("incidentsPerHour", 4)), "comply": float(opts.get("comply", 0.5)),
+               "maxVehicles": int(opts["maxVehicles"]) if opts.get("maxVehicles") else None,
+               "seed": int(opts["seed"]) if opts.get("seed") not in (None, "") else random.randrange(1, 10**6)}
+    except (TypeError, ValueError) as e:
+        raise ValueError(f"bad setting: {e}") from None
+    if day["tripsPerDay"] < 1 or (day["maxVehicles"] is not None and day["maxVehicles"] < 1):
+        raise ValueError("trips per day and vehicles on the road must be at least 1")
+    if not 5 <= day["from"] < day["to"] <= 23:
+        raise ValueError("the hours must lie between 05:00 and 23:00, the end after the start")
+    if day["seed"] < 0:
+        raise ValueError("the seed can't be negative")
+    if not 0 <= day["commuteShare"] <= 1 or not 0 <= day["incidentsPerHour"] <= 60 or not 0 <= day["comply"] <= 1:
+        raise ValueError("shares must be 0-1 and emergencies per hour 0-60")
+    if day["city"].lower() != "all" and day["city"] not in testsuite_options()["cities"]:
+        raise ValueError(f"no city called '{day['city']}' on the map")
+    return day
+
+
+def prepare_sim_day(day, job):
+    """Plans the trips of `day` into SIM_DAY_DIR, or keeps the ones there if
+    they are for the same day on the same map. Returns the trip file."""
+    trips_path, key_path = os.path.join(SIM_DAY_DIR, "vehicles.json"), os.path.join(SIM_DAY_DIR, "settings.json")
+    key = {k: day[k] for k in ("tripsPerDay", "city", "commuteShare", "incidentsPerHour", "seed")}
+    key["madeFrom"] = [[os.path.getmtime(f), os.path.getsize(f)] for f in (MAP_DATA_PATH, SIM_TRIP_GENERATOR)]
+    if _read_json(key_path) == key and os.path.exists(trips_path):
+        return trips_path
+    job["message"] = f"Planning {day['tripsPerDay']:,} trips"
+    _sim_log(f"planning {day['tripsPerDay']:,} trips for the simulation page (seed {day['seed']})")
+    os.makedirs(SIM_DAY_DIR, exist_ok=True)
+    if os.path.exists(key_path):
+        os.remove(key_path)  # what is there is about to be overwritten
+    argv = [sys.executable, SIM_TRIP_GENERATOR, "--map", MAP_DATA_PATH, "--trips", str(day["tripsPerDay"]), "--seed", str(day["seed"]),
+            "--commute-share", str(day["commuteShare"]), "--incidents-per-hour", str(day["incidentsPerHour"]), "--out-dir", SIM_DAY_DIR]
+    if day["city"].lower() != "all":
+        argv += ["--city", day["city"]]
+    job["proc"] = subprocess.Popen(argv, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace")
+    _, errors = job["proc"].communicate()
+    if job["proc"].returncode:
+        raise RuntimeError((errors.strip().splitlines() or ["the trips could not be planned"])[-1])
+    with open(key_path, "w", encoding="utf-8") as f:
+        json.dump(key, f)
+    return trips_path
 
 
 def start_sim_engine(opts):
@@ -156,16 +220,55 @@ def start_sim_engine(opts):
     the status dict; a start request while one is already running is a no-op
     that just reports the existing instance, rather than an error - the
     front-end's Start button shouldn't have to know or care whether a
-    previous session's engine is still alive."""
-    global SIM_ENGINE_PROC, SIM_ENGINE_PORT
+    previous session's engine is still alive.
+
+    With `opts["day"]` (see sim_day_settings) it runs those hours of a day made
+    for it, like a test run does. Planning the trips takes a while, so this then
+    returns at once and /api/sim/status tells how it is going (`preparing`)."""
+    global SIM_PREPARING, SIM_ERROR
     status = sim_engine_status()
     if status["running"]:
         return {"ok": True, "status": "already-running", **status}
+    if status["preparing"]:
+        return {"ok": True, "status": "preparing", **status}
 
     if not os.path.exists(MAP_DATA_PATH):
         return {"ok": False, "error": "map_data.json not found"}
     if not os.path.exists(CH_BIN_PATH):
         return {"ok": False, "error": "no map_data.ch.bin yet - click Recalculate CH first"}
+    if opts.get("day") and opts.get("mode") != "realistic":
+        try:
+            day = sim_day_settings(opts["day"])
+        except ValueError as e:
+            return {"ok": False, "error": str(e)}
+        job = {"message": "Getting ready", "proc": None, "cancelled": False}
+        with _sim_lock:
+            if SIM_PREPARING:
+                return {"ok": True, "status": "preparing"}
+            SIM_PREPARING, SIM_ERROR = job, None
+
+        def prepare():
+            global SIM_PREPARING, SIM_ERROR
+            error = None
+            try:
+                trips_path = prepare_sim_day(day, job)
+                job["message"] = "Starting the engine"
+                if not job["cancelled"]:
+                    result = launch_sim_engine({**opts, "vehiclesPath": trips_path}, day, job)
+                    error = result.get("error")
+            except Exception as e:  # noqa: BLE001 - shown on the page
+                error = str(e)
+            with _sim_lock:
+                if SIM_PREPARING is job:
+                    SIM_PREPARING, SIM_ERROR = None, None if job["cancelled"] else error
+        threading.Thread(target=prepare, daemon=True).start()
+        return {"ok": True, "status": "preparing", **sim_engine_status()}
+    SIM_ERROR = None
+    return launch_sim_engine(opts)
+
+
+def launch_sim_engine(opts, day=None, job=None):
+    global SIM_ENGINE_PROC, SIM_ENGINE_PORT, SIM_ENGINE_DAY
     vehicles_path = opts.get("vehiclesPath") or SIM_VEHICLES_PATH
     if not os.path.exists(vehicles_path):
         return {"ok": False, "error": f"vehicle manifest not found at {vehicles_path} - "
@@ -176,15 +279,21 @@ def start_sim_engine(opts):
     port = int(opts.get("port") or SIM_DEFAULT_PORT)
     argv = [SIM_EXE, MAP_DATA_PATH, CH_BIN_PATH, vehicles_path, "--port", str(port),
             "--threads", str(max(2, (os.cpu_count() or 4) - 2))]  # leave some for the browser
-    if opts.get("concurrency"):
+    if day:
+        start, end = (day["from"] - 5) * 3600, (day["to"] - 5) * 3600
+        argv += ["--schedule", "--start", str(max(0, start - SIM_WARM_UP_SEC)), "--warm-until", str(start), "--sim-seconds", str(end),
+                 "--comply", str(day["comply"])]
+        if day["maxVehicles"]:
+            argv += ["--concurrency", str(day["maxVehicles"])]
+    elif opts.get("concurrency"):
         argv += ["--concurrency", str(int(opts["concurrency"]))]
-    if opts.get("simSeconds"):
+    if opts.get("simSeconds") and not day:
         argv += ["--sim-seconds", str(float(opts["simSeconds"]))]
     if opts.get("rampSeconds"):
         argv += ["--ramp-seconds", str(float(opts["rampSeconds"]))]
     if opts.get("speed"):
-        argv += ["--speed", str(float(opts["speed"]))]
-    if opts.get("signalMode") in ("default", "emergency", "density"):
+        argv += ["--speed", "max" if opts["speed"] == "max" else str(float(opts["speed"]))]
+    if opts.get("signalMode") in TESTSUITE_MODES:
         argv += ["--signal-mode", opts["signalMode"]]
     # Which vehicles the engine puts on the road - see sim_engine.cpp's SimMode.
     # "simulation" drives the vehicles.json manifest; "realistic" spawns nothing
@@ -195,20 +304,29 @@ def start_sim_engine(opts):
         argv += ["--mode", opts["mode"]]
 
     with _sim_lock:
+        if job and job["cancelled"]:
+            return {"ok": True, "status": "stopped"}
         log_f = open(SIM_LOG_PATH, "w", encoding="utf-8")
         proc = subprocess.Popen(argv, cwd=SIM_DIR, stdout=subprocess.DEVNULL, stderr=log_f)
         SIM_ENGINE_PROC = proc
         SIM_ENGINE_PORT = port
+        SIM_ENGINE_DAY = day
     _sim_log(f"started sim_engine.exe (pid {proc.pid}) on port {port} - log: {SIM_LOG_PATH}")
     return {"ok": True, "status": "started", "running": True, "port": port, "pid": proc.pid}
 
 
 def stop_sim_engine():
-    global SIM_ENGINE_PROC, SIM_ENGINE_PORT
+    global SIM_ENGINE_PROC, SIM_ENGINE_PORT, SIM_ENGINE_DAY, SIM_PREPARING, SIM_ERROR
     with _sim_lock:
+        if SIM_PREPARING:  # still planning the trips
+            SIM_PREPARING["cancelled"] = True
+            if SIM_PREPARING["proc"] and SIM_PREPARING["proc"].poll() is None:
+                SIM_PREPARING["proc"].kill()
+            SIM_PREPARING = None
         proc = SIM_ENGINE_PROC
         SIM_ENGINE_PROC = None
         SIM_ENGINE_PORT = None
+        SIM_ENGINE_DAY = SIM_ERROR = None
     if proc is None or proc.poll() is not None:
         return {"ok": True, "status": "not-running"}
     proc.terminate()
@@ -222,20 +340,25 @@ def stop_sim_engine():
 
 # ============================================================
 # TRAFFIC TEST SUITE - testsuite/run_suite.py simulates one or more days under
-# all three signal modes. The viewer's "Test suite" panel starts a run here, follows it
-# through the run's status.json, and opens its dashboard/heatmap, which this
-# server serves read-only under /testsuite-results/<run>/. A run is its own
+# every signal mode, on FEAR's engine and SUMO. The viewer's "Test suite" panel
+# starts a run here, follows it through the run's status.json, and opens its
+# dashboard/heatmap, which this server serves read-only under
+# /testsuite-results/<run>/ (and the research results under
+# /testsuite-research/). A run is its own
 # process: it keeps going if this server stops, and the panel picks it up
 # again from status.json.
 # ============================================================
 TESTSUITE_DIR = os.path.join(HERE, "testsuite")
 TESTSUITE_RESULTS_DIR = os.path.join(TESTSUITE_DIR, "results")
+TESTSUITE_RESEARCH_DIR = os.path.join(TESTSUITE_DIR, "research")
 TESTSUITE_SCRIPT = os.path.join(TESTSUITE_DIR, "run_suite.py")
 TESTSUITE_LOG_NAME = "run.log"
-TESTSUITE_MODES = ("default", "emergency", "density")
+TESTSUITE_MODES = ("default", "emergency", "density", "nco")
+TESTSUITE_ENGINES = ("both", "fear", "sumo")
 _testsuite_lock = threading.Lock()
 TESTSUITE_PROC = None   # (subprocess.Popen, run id, start time) | None
 TESTSUITE_VERSION = 2   # run_suite.py's SUITE_VERSION: days can be added to runs made with it
+TESTSUITE_ENDED = ("done", "failed", "stopped", "unknown")
 
 
 def _read_json(path):
@@ -270,23 +393,38 @@ def testsuite_run_info(run_id, check_alive=True):
             "hasDashboard": os.path.exists(os.path.join(run_dir, "dashboard.html")),
             "hasHeatmap": os.path.exists(os.path.join(run_dir, "heatmap.html")),
             "error": status.get("error")}
+    info["engines"] = info["settings"].get("engines") or ["fear"]
+    info["hasEngineCheck"] = os.path.exists(os.path.join(run_dir, "engines.html"))
     several = (results or {}).get("kind") == "days"
     if results:
         # A run of several days has results from its first finished day on.
-        if not several:
-            info["phase"] = "done"
+        early = bool(info["settings"].get("stoppedEarly"))
+        if not several and info["phase"] in TESTSUITE_ENDED:
+            info["phase"] = "stopped" if early else "done"
         info["days"] = [{"day": d["day"], "seed": d["seed"]} for d in results["days"]] if several else []
-        info["canExtend"] = info["settings"].get("suiteVersion") == TESTSUITE_VERSION
+        stopped_day = results.get("stoppedDay")
+        if stopped_day and all(d["day"] != stopped_day["day"] for d in info["days"]):
+            info["days"].append({"day": stopped_day["day"], "hours": stopped_day["hours"]})
+        info["canExtend"] = info["settings"].get("suiteVersion") == TESTSUITE_VERSION and not early
         info["summary"] = {m: {"label": v.get("label"), "avgTripMin": v.get("avgTripMin"),
                                "avgResponseMin": (v.get("emergency") or {}).get("avgResponseMin")}
                            for m, v in (results.get("modes") or {}).items()}
+    if not results or several:
+        info["canProcess"] = testsuite_can_process(run_dir, info["settings"], status)
     if info["phase"] not in ("done", "failed", "stopped") and check_alive:
         # Still running, unless its process is gone.
         if not _pid_alive(status.get("pid")):
             info["phase"] = "stopped"
-    if info["phase"] not in ("done", "failed", "stopped", "unknown"):
+    if info["phase"] not in TESTSUITE_ENDED:
         info["progress"] = {k: status.get(k) for k in ("modes", "etaSec", "elapsedSec", "planned", "updatedAt", "day", "daysDone", "seed")}
     return info
+
+
+def testsuite_can_process(run_dir, settings, status):
+    """Whether a run that was cut off left enough to work out results (run_suite.py --process)."""
+    folder = os.path.join(run_dir, f"day-{status.get('day') or 1:03d}") if (settings.get("days") or 1) > 1 else run_dir
+    return (os.path.exists(os.path.join(folder, "vehicles.json")) and not os.path.exists(os.path.join(folder, "results.json"))
+            and any(os.path.exists(os.path.join(folder, m, "summary.json")) for m in settings.get("modes") or []))
 
 
 def testsuite_list():
@@ -299,13 +437,27 @@ def testsuite_list():
     return runs
 
 
+def testsuite_has_sumo():
+    """Whether SUMO is installed, so a test can use it."""
+    folder = os.path.join(TESTSUITE_DIR, "sumo")
+    if folder not in sys.path:
+        sys.path.append(folder)
+    try:
+        import sumo_home
+        return bool(sumo_home.sumo_home())
+    except Exception as e:
+        print(f"[testsuite] SUMO can't be used: {e}", flush=True)
+        return False
+
+
 def testsuite_options():
     cities = []
     data = _read_json(MAP_DATA_PATH) or {}
     for a in data.get("areas") or []:
         if a.get("kind") == "jurisdiction" and a.get("polygon") and not a.get("default"):
             cities.append(a.get("name") or a.get("id"))
-    return {"cities": sorted(set(cities), key=str.lower), "modes": list(TESTSUITE_MODES), "cpus": os.cpu_count() or 1}
+    return {"cities": sorted(set(cities), key=str.lower), "modes": list(TESTSUITE_MODES), "sumo": testsuite_has_sumo(),
+            "research": os.path.exists(os.path.join(TESTSUITE_RESEARCH_DIR, "index.html")), "cpus": os.cpu_count() or 1}
 
 
 def testsuite_active():
@@ -318,9 +470,9 @@ def testsuite_active():
                 info.pop("progress", None)
             return info
     for run in testsuite_list():
-        if run["phase"] not in ("done", "failed", "stopped", "unknown"):
+        if run["phase"] not in TESTSUITE_ENDED:
             info = testsuite_run_info(run["id"])
-            if info["phase"] not in ("done", "failed", "stopped", "unknown"):
+            if info["phase"] not in TESTSUITE_ENDED:
                 return info
     return None
 
@@ -362,6 +514,8 @@ def testsuite_start(opts):
         speed = str(opts.get("speed", "max")).strip().lower()
         city = str(opts.get("city") or "all").strip()
         modes = [m for m in (opts.get("modes") or TESTSUITE_MODES) if m in TESTSUITE_MODES]
+        engine = str(opts.get("engine") or "both").strip().lower()
+        comply = float(opts.get("comply", 0.5))
     except (TypeError, ValueError) as e:
         return {"ok": False, "error": f"bad setting: {e}"}
     if trips is None and max_vehicles is None:
@@ -380,6 +534,12 @@ def testsuite_start(opts):
                 raise ValueError
         except ValueError:
             return {"ok": False, "error": "speed must be a number (times real time) or 'max'"}
+    if engine not in TESTSUITE_ENGINES:
+        return {"ok": False, "error": "the engine must be both, fear or sumo"}
+    if engine != "fear" and not testsuite_has_sumo():
+        return {"ok": False, "error": "SUMO is not installed on this computer - choose FEAR's engine"}
+    if not 0 <= comply <= 1:
+        return {"ok": False, "error": "the share of drivers who follow advice must be 0-1"}
     if not modes:
         return {"ok": False, "error": "choose at least one signal mode"}
     if city.lower() != "all" and city not in testsuite_options()["cities"]:
@@ -387,7 +547,8 @@ def testsuite_start(opts):
 
     run_id = time.strftime("%Y-%m-%d_%H-%M-%S")
     argv = ["--city", city, "--speed", speed, "--hours", str(hours), "--days", str(days),
-            "--commute-share", str(commute), "--incidents-per-hour", str(incidents), "--modes", ",".join(modes)]
+            "--commute-share", str(commute), "--incidents-per-hour", str(incidents), "--modes", ",".join(modes),
+            "--engine", engine, "--comply", str(comply)]
     if trips:
         argv += ["--trips-per-day", str(trips)]
     if max_vehicles:
@@ -420,7 +581,7 @@ def testsuite_launch(run_id, args):
     os.makedirs(TESTSUITE_RESULTS_DIR, exist_ok=True)
     log_path = os.path.join(TESTSUITE_RESULTS_DIR, f".{run_id}.{TESTSUITE_LOG_NAME}")
     flags = (subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW) if os.name == "nt" else 0
-    with open(log_path, "w", encoding="utf-8") as log:
+    with open(log_path, "a", encoding="utf-8") as log:  # (more days, or late results, follow the log of the run itself)
         proc = subprocess.Popen(argv, cwd=HERE, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
                                 creationflags=flags)
     with _testsuite_lock:
@@ -429,10 +590,30 @@ def testsuite_launch(run_id, args):
     return {"ok": True, "runId": run_id}
 
 
-def testsuite_stop():
+def testsuite_process(opts):
+    """Results of a run that was cut off, from the last checkpoint of its simulations."""
+    if testsuite_active():
+        return {"ok": False, "error": "a test run is in progress - wait for it or stop it first"}
+    run = next((r for r in testsuite_list() if r["id"] == str(opts.get("runId") or "")), None)
+    if not run or not run.get("canProcess"):
+        return {"ok": False, "error": "this run left nothing to work out results from"}
+    return testsuite_launch(run["id"], ["--process"])
+
+
+def testsuite_stop(opts):
+    """Ends the run where it is. Its results up to then are worked out, unless
+    opts["now"]: then its programs are ended at once."""
     active = testsuite_active()
     if not active:
         return {"ok": True, "status": "not-running"}
+    if not opts.get("now"):
+        if active["phase"] in ("simulating", "stopping"):
+            with open(os.path.join(TESTSUITE_RESULTS_DIR, active["id"], "stop"), "w"):
+                pass  # run_suite.py looks for it
+            print(f"[testsuite] stopping run {active['id']}", flush=True)
+            return {"ok": True, "status": "stopping", "runId": active["id"]}
+        if active["phase"] == "analysing":
+            return {"ok": True, "status": "stopping", "runId": active["id"]}
     run_dir = os.path.join(TESTSUITE_RESULTS_DIR, active["id"])
     status = _read_json(os.path.join(run_dir, "status.json")) or {}
     pid = status.get("pid")
@@ -457,13 +638,54 @@ def testsuite_stop():
     return {"ok": True, "status": "stopped", "runId": active["id"]}
 
 
+def testsuite_log_path(run_id):
+    return os.path.join(TESTSUITE_RESULTS_DIR, f".{run_id}.{TESTSUITE_LOG_NAME}")
+
+
 def testsuite_log_tail(run_id, lines=12):
-    path = os.path.join(TESTSUITE_RESULTS_DIR, f".{run_id}.{TESTSUITE_LOG_NAME}")
     try:
-        with open(path, encoding="utf-8", errors="replace") as f:
+        with open(testsuite_log_path(run_id), encoding="utf-8", errors="replace") as f:
             return f.read()[-6000:].splitlines()[-lines:]
     except OSError:
         return []
+
+
+def testsuite_log(run_id, since):
+    """The run's log from byte `since` on, up to its last whole line."""
+    if not re.fullmatch(r"[\w.-]+", run_id):
+        raise ValueError("no such run")
+    try:
+        with open(testsuite_log_path(run_id), "rb") as f:
+            size = f.seek(0, os.SEEK_END)
+            start = since if 0 <= since <= size else 0
+            f.seek(start)
+            data = f.read(4_000_000)
+    except OSError:
+        return {"ok": True, "from": 0, "next": 0, "text": ""}
+    data = data[:data.rfind(b"\n") + 1]
+    return {"ok": True, "from": start, "next": start + len(data), "text": data.decode("utf-8", "replace").replace("\r\n", "\n")}
+
+
+def testsuite_live(run_id, sim):
+    """Asks one running simulation for a few seconds of its traffic, and returns the
+    latest it has saved: (its number, bytes), (None, None) before the first one, or
+    None when that simulation is not running (any more). The engines save a new one
+    each time `watch` is touched (backend/engine/traffic/live_view.hpp)."""
+    status = _read_json(os.path.join(TESTSUITE_RESULTS_DIR, run_id, "status.json")) if re.fullmatch(r"[\w.-]+", run_id) else None
+    mode = ((status or {}).get("modes") or {}).get(sim)
+    if not mode or not mode.get("running") or status.get("phase") != "simulating" or time.time() - status.get("updatedAt", 0) > 60:
+        return None
+    folder = os.path.join(TESTSUITE_RESULTS_DIR, run_id, *mode["folder"].split("/"))
+    with open(os.path.join(folder, "watch"), "w"):
+        pass
+    try:
+        with open(os.path.join(folder, "live.bin"), "rb") as f:
+            at = os.fstat(f.fileno()).st_mtime_ns
+            if time.time() - at / 1e9 > 15:
+                return None, None  # from the last time somebody watched
+            return str(at), f.read()
+    except OSError:
+        return None, None
 
 
 # ============================================================
@@ -725,11 +947,12 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         # a sibling of front-end/ rather than inside it, so it needs its own
         # base directory instead of the cwd-relative default.
         url_path = path.split("?", 1)[0].split("#", 1)[0]
-        if url_path.startswith("/testsuite-results/"):
+        if url_path.startswith(("/testsuite-results/", "/testsuite-research/")):
             # Finished runs' pages and data, read-only (GET only reaches here).
-            stripped = path[len("/testsuite-results"):] or "/"
+            prefix = "/" + url_path.split("/")[1]
+            stripped = path[len(prefix):] or "/"
             saved_directory = self.directory
-            self.directory = TESTSUITE_RESULTS_DIR
+            self.directory = TESTSUITE_RESULTS_DIR if prefix == "/testsuite-results" else TESTSUITE_RESEARCH_DIR
             try:
                 return super().translate_path(stripped)
             finally:
@@ -759,6 +982,30 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         if self.path == "/api/testsuite/runs":
             self._send_json(200, {"ok": True, "runs": testsuite_list(), "active": testsuite_active(),
                                   "lastFailure": testsuite_last_failure(), **testsuite_options()})
+            return
+        if self.path.startswith(("/api/testsuite/log?", "/api/testsuite/live?")):
+            url = urllib.parse.urlsplit(self.path)
+            q = {k: v[0] for k, v in urllib.parse.parse_qs(url.query).items()}
+            try:
+                if url.path.endswith("/log"):
+                    self._send_json(200, testsuite_log(q.get("run", ""), int(q.get("from", 0))))
+                    return
+                clip = testsuite_live(q.get("run", ""), q.get("sim", ""))
+            except (OSError, ValueError) as e:
+                self._send_json(400, {"ok": False, "error": str(e)})
+                return
+            if clip is None:
+                self._send_json(410, {"ok": False, "error": "this simulation is not running"})
+            elif clip[0] is None or clip[0] == q.get("after"):
+                self.send_response(204)
+                self.end_headers()
+            else:
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Length", str(len(clip[1])))
+                self.send_header("X-Clip", clip[0])
+                self.end_headers()
+                self.wfile.write(clip[1])
             return
         if self.path == "/api/testsuite/status":
             active = testsuite_active()
@@ -974,9 +1221,20 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 self._send_json(400, {"ok": False, "error": str(e)})
             return
 
+        if self.path == "/api/testsuite/process":
+            try:
+                length = int(self.headers.get("Content-Length", 0))
+                raw = self.rfile.read(length) if length else b"{}"
+                self._send_json(200, testsuite_process(json.loads(raw) if raw.strip() else {}))
+            except Exception as e:
+                self._send_json(400, {"ok": False, "error": str(e)})
+            return
+
         if self.path == "/api/testsuite/stop":
             try:
-                self._send_json(200, testsuite_stop())
+                length = int(self.headers.get("Content-Length", 0))
+                raw = self.rfile.read(length) if length else b"{}"
+                self._send_json(200, testsuite_stop(json.loads(raw) if raw.strip() else {}))
             except Exception as e:
                 self._send_json(400, {"ok": False, "error": str(e)})
             return

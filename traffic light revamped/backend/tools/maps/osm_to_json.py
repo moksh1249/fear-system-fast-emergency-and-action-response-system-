@@ -80,7 +80,7 @@ VEHICLE_HIGHWAY_TYPES = {
 }
 
 
-def split_ways_at_junctions(ways):
+def split_ways_at_junctions(ways, also=()):
     """Break each vehicle-traffic way into separate segments at every
     INTERIOR node where it passes through a junction with another vehicle
     way (footways/paths/etc. don't trigger this - see VEHICLE_HIGHWAY_TYPES)
@@ -94,6 +94,8 @@ def split_ways_at_junctions(ways):
     The first segment of a split way keeps the original id; later segments
     get `<id>_s<n>` (way ids from OSM are purely numeric, so this can't
     collide with a real one). Non-vehicle ways pass through unchanged.
+    `also`: further nodes to split at, where map_stitch.py joins the roads
+    to ones already on the map.
     """
     touch_count = {}
     for w in ways:
@@ -111,7 +113,7 @@ def split_ways_at_junctions(ways):
         seg_start = 0
         seg_index = 0
         for i in range(1, len(nds) - 1):  # interior nodes only - endpoints never need splitting
-            if touch_count.get(nds[i], 0) < 2:
+            if touch_count.get(nds[i], 0) < 2 and nds[i] not in also:
                 continue
             seg_nodes = nds[seg_start:i + 1]
             if len(seg_nodes) >= 2:
@@ -249,7 +251,7 @@ def shorten_points(node_ids, pts, start_clearance, end_clearance):
     return out_ids, out_pts
 
 
-def shorten_and_group_junctions(ways, nodes, next_id_start=1):
+def shorten_and_group_junctions(ways, nodes, next_id_start=1, anchors=None):
     """Pulls every vehicle-traffic way's own end back SHORTEN_M from any
     real junction it meets (2+ distinct roads sharing that point), giving
     each road its own private endpoint node instead of several roads all
@@ -276,7 +278,13 @@ def shorten_and_group_junctions(ways, nodes, next_id_start=1):
     and a counter value the caller should write into meta.nextIdCounter (see
     its own docstring note below) so the editor's own newId() can't later
     mint a "jg_N" that collides with one of these already-real groups.
+
+    `anchors` ({(node id, layer): group}, from map_stitch.py) are places where
+    these ways meet roads already on the map: they are junctions even for a
+    single way, and their ends go into that group. Two of them with different
+    groups are never merged.
     """
+    anchors = anchors or {}
     vehicle_ways = [w for w in ways if w["tags"].get("highway") in VEHICLE_HIGHWAY_TYPES]
     other_ways = [w for w in ways if w["tags"].get("highway") not in VEHICLE_HIGHWAY_TYPES]
 
@@ -295,7 +303,7 @@ def shorten_and_group_junctions(ways, nodes, next_id_start=1):
             endpoint_way_count[key] = endpoint_way_count.get(key, 0) + 1
 
     def is_junction(nid, layer):
-        return endpoint_way_count.get((nid, layer), 0) >= 2
+        return endpoint_way_count.get((nid, layer), 0) >= 2 or (nid, layer) in anchors
 
     next_seq = [next_id_start]
 
@@ -320,6 +328,10 @@ def shorten_and_group_junctions(ways, nodes, next_id_start=1):
         start_clear = SHORTEN_M if is_junction(start_id, layer) else 0.0
         end_clear = SHORTEN_M if is_junction(end_id, layer) else 0.0
         trimmed_ids, trimmed_pts = shorten_points(node_ids, pts, start_clear, end_clear)
+        if trimmed_ids is None and ((start_id, layer) in anchors or (end_id, layer) in anchors):
+            # (it has to reach the map's own junction, so its ends can't stay where they are)
+            room = path_length(pts)
+            trimmed_ids, trimmed_pts = shorten_points(node_ids, pts, min(start_clear, 0.4 * room), min(end_clear, 0.4 * room))
         if trimmed_ids is None:
             # Too short to survive both cuts - leave geometry untouched; its
             # own (already very short) original length means the dissolve
@@ -395,6 +407,7 @@ def shorten_and_group_junctions(ways, nodes, next_id_start=1):
             bbox[root] = node_bbox(root[0])
         return bbox[root]
 
+    anchor_of = dict(anchors)  # root -> the group its junction already has
     kept = []
     dissolved = 0
     refused = 0
@@ -412,8 +425,11 @@ def shorten_and_group_junctions(ways, nodes, next_id_start=1):
                 dissolved += 1
                 continue
             combined = merged_bbox(get_bbox(ra), get_bbox(rb))
-            if bbox_diag(combined) <= MAX_GROUP_SPAN_M:
+            held = {anchor_of[r] for r in (ra, rb) if r in anchor_of}
+            if bbox_diag(combined) <= MAX_GROUP_SPAN_M and len(held) < 2:
                 new_root = union(ka, kb)
+                if held:
+                    anchor_of[new_root] = held.pop()
                 bbox[new_root] = combined
                 dissolved += 1
                 continue
@@ -432,6 +448,8 @@ def shorten_and_group_junctions(ways, nodes, next_id_start=1):
 
     def group_id_for(key):
         root = find(key)
+        if root in anchor_of:
+            return anchor_of[root]
         if root not in group_id_of_root:
             next_group_seq[0] += 1
             group_id_of_root[root] = f"jg_{next_group_seq[0]}"
@@ -552,7 +570,7 @@ def parse_osm(src_path):
     """Streams the OSM XML exactly once, returning
     `(nodes, ways, feature_ways, bounds)`:
       - nodes: id -> {lat, lon, tags} for every <node> in the file.
-      - ways: kept road ways (highway=*), as {id, tags, nodes: [id,...]}.
+      - ways: kept road ways (highway=*), as {id, tags, nodes: [id,...], at: last edited}.
       - feature_ways: building/amenity-tagged ways, same shape.
       - bounds: the file's own <bounds> element, or a fallback computed from
         every node's lat/lon extents if the file doesn't have one.
@@ -577,6 +595,7 @@ def parse_osm(src_path):
     depth_elem = None  # 'node' | 'way' | 'relation' | None
 
     node_count = 0
+    cur_at = None
     way_count = 0
     kept_way_count = 0
 
@@ -603,6 +622,7 @@ def parse_osm(src_path):
             elif tag == "way":
                 depth_elem = "way"
                 cur_id = elem.get("id")
+                cur_at = elem.get("timestamp")
                 cur_tags = {}
                 cur_nds = []
                 way_count += 1
@@ -621,10 +641,10 @@ def parse_osm(src_path):
                 elem.clear()
             elif tag == "way":
                 if cur_tags.get("highway") and len(cur_nds) >= 2:
-                    ways.append({"id": cur_id, "tags": cur_tags, "nodes": cur_nds})
+                    ways.append({"id": cur_id, "tags": cur_tags, "nodes": cur_nds, "at": cur_at})
                     kept_way_count += 1
                 elif (cur_tags.get("building") or cur_tags.get("amenity")) and len(cur_nds) >= 3:
-                    feature_ways.append({"id": cur_id, "tags": cur_tags, "nodes": cur_nds})
+                    feature_ways.append({"id": cur_id, "tags": cur_tags, "nodes": cur_nds, "at": cur_at})
                 depth_elem = None
                 elem.clear()
             elif tag == "relation":

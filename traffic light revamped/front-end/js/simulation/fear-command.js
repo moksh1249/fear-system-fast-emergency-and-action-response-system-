@@ -5,7 +5,7 @@
    toggle at the top of the sidebar (only one is ever active - it drives the
    engine's own setSimMode, same as the "Vehicle source" select):
 
-     Simulation  the engine drives the synthetic vehicles.json traffic; the
+     Simulation  the engine drives a made-up day of traffic; the
                  viewer's own Emergency Control dispatches simulated vehicles.
      Realistic   only real phones move on the map - FEAR Command drivers and
                  citizens who share anonymous traffic - reporting GPS through
@@ -215,14 +215,7 @@
     for (const c of (F.tick && F.tick.corridors) || []) {
       const pts = (c.points || []).map((p) => { const w = toWorld(p[0], p[1]); return worldToScreen(w.x, w.y); });
       if (pts.length < 2) continue;
-      ctx.beginPath(); ctx.moveTo(pts[0].x, pts[0].y);
-      for (const p of pts.slice(1)) ctx.lineTo(p.x, p.y);
-      // dark-blue route with a bright highlight: a glow, a dark-blue body and a
-      // light centre line, so a dispatched vehicle's path stands out from every road colour
-      ctx.lineJoin = "round"; ctx.lineCap = "round";
-      ctx.lineWidth = 14; ctx.strokeStyle = "rgba(79,195,247,0.45)"; ctx.stroke();
-      ctx.lineWidth = 8; ctx.strokeStyle = "#0b2e83"; ctx.stroke();
-      ctx.lineWidth = 2; ctx.strokeStyle = "#8fd3ff"; ctx.setLineDash([10, 8]); ctx.stroke(); ctx.setLineDash([]);
+      drawEmergencyPath(pts); // neon green, as in Emergency Control (sim-client.js)
     }
     // incidents
     for (const i of F.incidents) {
@@ -323,7 +316,7 @@
       </div>
       <div class="fear-mode-note">${mode === "realistic"
         ? "Real phones only. Lights stay simulated; vehicles are live GPS."
-        : "Synthetic traffic from vehicles.json. Phone GPS is paused."}</div>`;
+        : "A simulated day of traffic, set up below. Phone GPS is paused."}</div>`;
 
     if (!F.token) {
       root.innerHTML = `

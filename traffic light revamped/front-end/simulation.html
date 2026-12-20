@@ -62,82 +62,106 @@
   <div id="main-area">
 
     <aside id="sidebar">
-      <div class="sidebar-section">
-        <div class="sidebar-section-title">Simulation</div>
-        <button id="simPlayBtn" title="Play/pause the fixed-time traffic-light simulation">▶ Play</button>
-        <button id="simResetBtn" title="Reset the simulation clock to 0">↺ Sim Reset</button>
-
-        <div class="sim-clock-row">
-          <span id="simDurationLabel" class="sim-clock-value">00:00:00 elapsed</span>
-        </div>
-        <div class="sim-progress-track"><div id="simDurationBar" class="sim-progress-fill"></div></div>
-
-        <div class="sim-control-block">
-          <label class="sim-control-label" for="simSpeedSlider">Fast-forward speed</label>
-          <div class="range-row">
-            <input type="range" id="simSpeedSlider" min="1" max="24" step="1" value="1">
-            <span id="simSpeedReadout" class="range-readout">1x</span>
-          </div>
-          <div class="sim-speed-presets">
-            <button type="button" class="sim-preset-btn" data-speed="1">1x</button>
-            <button type="button" class="sim-preset-btn" data-speed="5">5x</button>
-            <button type="button" class="sim-preset-btn" data-speed="10">10x</button>
-            <button type="button" class="sim-preset-btn" data-speed="24">24x</button>
-          </div>
-        </div>
-
-        <div class="sim-control-block">
-          <label class="sim-control-label" for="simDurationHoursInput">Duration (hours, 0 = unlimited)</label>
-          <input type="number" id="simDurationHoursInput" class="sim-number-input" min="0" step="0.5" value="0">
-        </div>
-      </div>
-
       <div class="sidebar-section" id="liveSimSection">
-        <div class="sidebar-section-title">Live Vehicle Simulation (C++ engine)</div>
-        <div id="liveSimStatus" class="ext-ctrl-count">Engine: not running</div>
+        <div class="sidebar-section-title">Simulation</div>
+        <div id="liveSimStatus" class="ext-ctrl-count" role="status">Engine: not running</div>
 
-        <div class="sim-control-block">
-          <label class="sim-control-label" for="liveSimConcurrencyInput">Target concurrent vehicles</label>
-          <input type="number" id="liveSimConcurrencyInput" class="sim-number-input" min="1" step="1" value="500">
-        </div>
-        <div class="sim-control-block">
-          <label class="sim-control-label" for="liveSimSpeedInput">Playback speed (&times; real time)</label>
-          <input type="number" id="liveSimSpeedInput" class="sim-number-input" min="0.1" max="24" step="0.1" value="1">
-        </div>
-
-        <div class="sim-control-block">
-          <label class="sim-control-label" for="liveSimSignalModeSelect">Signal-control mode</label>
-          <select id="liveSimSignalModeSelect" class="sim-number-input">
-            <option value="default">Default (fixed-time)</option>
-            <option value="density">Auto (traffic-weighted)</option>
-            <option value="emergency">Emergency-only preemption</option>
-          </select>
-        </div>
-
-        <div class="sim-control-block">
-          <label class="sim-control-label" for="liveSimModeSelect">Vehicle source</label>
-          <select id="liveSimModeSelect" class="sim-number-input" title="Simulation: the engine drives the pre-positioned vehicles from the vehicles.json manifest. Realistic: no manifest vehicle is spawned and any already on the road is removed, so the map shows only real vehicles reporting GPS from fear_system_deployable via fear_backend.">
-            <option value="simulation">Simulation (pre-positioned vehicles)</option>
+        <!-- Chosen with the Simulation / Realistic switch of FEAR Command above (fear-command.js) -->
+        <div hidden>
+          <select id="liveSimModeSelect" aria-label="Vehicles">
+            <option value="simulation">Simulated day of traffic</option>
             <option value="realistic">Realistic (live GPS devices only)</option>
           </select>
         </div>
         <div id="liveSimModeHint" class="ext-ctrl-hint"></div>
         <div id="liveSimLiveVehicleCount" class="ext-ctrl-hint" style="display:none;"></div>
 
-        <div class="checkrow" style="margin: 8px 0;">
-          <input type="checkbox" id="liveSimIncidentsChk" checked>
-          <label for="liveSimIncidentsChk" title="Periodically spawns a random emergency (fire/medical/accident/crime) as a marker on the map and a row in the Active Incidents list below. Click one to review it and pick how many of each vehicle type to send - the engine auto-dispatches the nearest available (not already responding) vehicles of each requested type.">🚨 Random emergency incidents</label>
-        </div>
+        <fieldset id="liveSimDay" class="sim-day">
+          <div class="sim-control-block">
+            <label class="sim-control-label" for="liveSimTripsInput">Trips per day</label>
+            <input type="number" id="liveSimTripsInput" class="sim-number-input" min="1" step="1" value="100000">
+          </div>
+          <div class="sim-control-block">
+            <span class="sim-control-label" id="liveSimHoursLabel">Hours of the day to simulate</span>
+            <div class="sim-hours" role="group" aria-labelledby="liveSimHoursLabel">
+              <select id="liveSimFromSelect" class="sim-number-input" aria-label="From"></select>
+              <span>to</span>
+              <select id="liveSimToSelect" class="sim-number-input" aria-label="To"></select>
+            </div>
+          </div>
+          <div class="sim-control-block">
+            <label class="sim-control-label" for="liveSimCitySelect">City</label>
+            <select id="liveSimCitySelect" class="sim-number-input"><option value="all">Whole map</option></select>
+          </div>
+          <details class="sim-more">
+            <summary>More settings</summary>
+            <div class="sim-control-block">
+              <label class="sim-control-label" for="liveSimSeedInput">Seed</label>
+              <input type="number" id="liveSimSeedInput" class="sim-number-input" min="0" step="1" placeholder="Random" title="The same seed and settings give the same day, here and in the test suite">
+            </div>
+            <div class="sim-control-block">
+              <label class="sim-control-label" for="liveSimMaxVehiclesInput">Most vehicles on the road at once</label>
+              <input type="number" id="liveSimMaxVehiclesInput" class="sim-number-input" min="1" step="1" placeholder="No limit">
+            </div>
+            <div class="sim-control-block">
+              <label class="sim-control-label" for="liveSimCommuteInput">Share of morning trips that are commutes</label>
+              <input type="number" id="liveSimCommuteInput" class="sim-number-input" min="0" max="1" step="0.05" value="0.6">
+            </div>
+            <div class="sim-control-block">
+              <label class="sim-control-label" for="liveSimEmergenciesInput">Emergencies per hour</label>
+              <input type="number" id="liveSimEmergenciesInput" class="sim-number-input" min="0" max="60" step="0.5" value="4" title="Planned into the day: the nearest station answers them by itself, as in the test suite">
+            </div>
+            <div class="sim-control-block">
+              <label class="sim-control-label" for="liveSimComplyInput">Share of drivers who follow FEAR-NCO's advice</label>
+              <input type="number" id="liveSimComplyInput" class="sim-number-input" min="0" max="1" step="0.05" value="0.5">
+            </div>
+          </details>
+        </fieldset>
+
         <div class="sim-control-block">
-          <label class="sim-control-label" for="liveSimIncidentIntervalInput">Spawn every N sim-minutes</label>
-          <input type="number" id="liveSimIncidentIntervalInput" class="sim-number-input" min="0.5" max="60" step="0.5" value="2">
+          <label class="sim-control-label" for="liveSimSignalModeSelect">Signal mode</label>
+          <select id="liveSimSignalModeSelect" class="sim-number-input">
+            <option value="default">Fixed timings</option>
+            <option value="emergency">Fixed + emergency priority</option>
+            <option value="density">Adaptive + emergency priority</option>
+            <option value="nco">FEAR-NCO</option>
+          </select>
+        </div>
+
+        <div class="sim-control-block" id="liveSimSpeedBlock">
+          <label class="sim-control-label" for="liveSimSpeedSelect">Simulation speed</label>
+          <div class="sim-hours">
+            <select id="liveSimSpeedSelect" class="sim-number-input">
+              <option value="0.25">0.25&times;</option>
+              <option value="0.5">0.5&times;</option>
+              <option value="1" selected>1&times; (real time)</option>
+              <option value="2">2&times;</option>
+              <option value="4">4&times;</option>
+              <option value="8">8&times;</option>
+              <option value="16">16&times;</option>
+              <option value="32">32&times;</option>
+              <option value="64">64&times;</option>
+              <option value="max">As fast as possible</option>
+              <option value="custom">Other…</option>
+            </select>
+            <input type="number" id="liveSimSpeedInput" class="sim-number-input" min="0.1" max="1000" step="any" value="3" aria-label="Times real time" hidden>
+          </div>
+          <div class="ext-ctrl-hint">How fast the engine works the traffic out. You can change it while it runs.</div>
         </div>
 
         <div class="live-sim-btn-row">
-          <button id="liveSimStartBtn" title="Start the C++ simulation engine">▶ Start engine</button>
-          <button id="liveSimStopBtn" title="Stop the running simulation engine">◼ Stop engine</button>
+          <button id="liveSimStartBtn" title="Plan the day and start the simulation">▶ Start</button>
+          <button id="liveSimPauseBtn" title="Stand still, and go on from here" hidden>⏸ Pause</button>
+          <button id="liveSimStopBtn" title="End the simulation and show its results">◼ Stop</button>
         </div>
 
+        <div id="liveSimProgress" hidden>
+          <div class="sim-clock-row">
+            <span id="liveSimClock" class="sim-clock-value">--:--:--</span>
+            <span id="liveSimPace" class="sim-pace"></span>
+          </div>
+          <div class="sim-progress-track"><div id="liveSimBar" class="sim-progress-fill"></div></div>
+        </div>
         <div id="liveSimReadout" class="ext-ctrl-hint"></div>
       </div>
 
@@ -159,7 +183,15 @@
           </div>
           <div id="incidentsCount" class="ext-ctrl-count">No active incidents</div>
           <div id="incidentsList" class="incident-card-list"></div>
-          <div class="ext-ctrl-hint">Every active incident is listed here with its own dispatch controls - no need to click into one to act on it. Click "+ Create", then click the map to pinpoint a new one; a marker click on the map just highlights the matching card.</div>
+          <div class="ext-ctrl-hint">Every active incident is listed here with its own dispatch controls. Click "+ Create", then the map, to place a new one. "Trace path" shows the way of a dispatched vehicle in neon green.</div>
+          <div class="checkrow" style="margin: 10px 0 0;">
+            <input type="checkbox" id="liveSimIncidentsChk" checked>
+            <label for="liveSimIncidentsChk" title="Now and then puts a fire, medical emergency, accident or crime on the map for you to answer. They come on top of the emergencies planned into the day, which are answered without you.">Random emergencies for me to answer</label>
+          </div>
+          <div class="sim-control-block">
+            <label class="sim-control-label" for="liveSimIncidentIntervalInput">One every N simulated minutes</label>
+            <input type="number" id="liveSimIncidentIntervalInput" class="sim-number-input" min="0.5" max="60" step="0.5" value="2">
+          </div>
         </div>
       </div>
 
@@ -248,6 +280,7 @@
 <script src="js/areas/areas.js"></script>
 <script src="js/areas/area-ops.js"></script>
 <script src="js/areas/areas-ui.js"></script>
+<script src="js/simulation/vehicle-art.js"></script>
 <script src="js/simulation/sim-client.js"></script>
 <script src="js/simulation/simulation.js"></script>
 <script src="js/simulation/fear-command.js"></script>

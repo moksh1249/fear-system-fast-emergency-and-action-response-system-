@@ -875,6 +875,26 @@ function nodeHasLodVisibleWay(nodeId) {
   return false;
 }
 
+// The nodes near the screen this frame, with everything a junction there could
+// reach: on a map of several cities almost all of it is elsewhere. Collected
+// afresh each frame, so nothing goes stale while the editor moves things.
+const OFFSCREEN_M = 250;
+let frameNodes = [];
+
+// Whether any part of a road comes near the box (its bounds do).
+function wayNear(way, box) {
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  for (const id of way.nodes) {
+    const n = State.nodes.get(id);
+    if (!n) continue;
+    if (n.x < minX) minX = n.x;
+    if (n.x > maxX) maxX = n.x;
+    if (n.y < minY) minY = n.y;
+    if (n.y > maxY) maxY = n.y;
+  }
+  return minX <= box.maxX && maxX >= box.minX && minY <= box.maxY && maxY >= box.minY;
+}
+
 function render() {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, cssW(), cssH());
@@ -896,7 +916,15 @@ function render() {
   const normal = [];
   const bridges = [];
   lodHiddenWays = null;
+  const near = visibleWorldBounds(), pad = OFFSCREEN_M + 40 / State.view.scale;
+  near.minX -= pad; near.maxX += pad; near.minY -= pad; near.maxY += pad;
+  frameNodes = [];
+  for (const entry of State.nodes) {
+    const n = entry[1];
+    if (n.x >= near.minX && n.x <= near.maxX && n.y >= near.minY && n.y <= near.maxY) frameNodes.push(entry);
+  }
   for (const w of State.ways.values()) {
+    if (!wayNear(w, near)) continue;
     // The level-of-detail gate (areas.js): while a jurisdiction focus is
     // active, a road outside it - or too local to matter at that level - is
     // simply not drawn, whole road at a time.
@@ -990,7 +1018,7 @@ function render() {
   // several real intersections shows one single central marker instead of
   // preserving every original point.
   const drawnGroups = new Set();
-  for (const [id, n] of State.nodes) {
+  for (const [id, n] of frameNodes) {
     if (window.AreaView && !AreaView.isNodeVisible(id)) continue;
     const rawTags = n.tags || {};
     const groupId = rawTags.join_group;
@@ -1678,7 +1706,7 @@ function computeJunctionData(nodeId, layer) {
 // above the divider it flanks).
 function drawJunctionShapes(layerPredicate, phase) {
   if (phase === 'stroke' && !shouldShowIntersections()) return;
-  for (const [nodeId, n] of State.nodes) {
+  for (const [nodeId, n] of frameNodes) {
     if (!nodeHasLodVisibleWay(nodeId)) continue;
     const isUturn = isYes(n.tags && n.tags.uturn);
     for (const layer of waysAtNodeByLayer(nodeId).keys()) {
@@ -2443,26 +2471,35 @@ $("#inspClose").addEventListener("click", clearSelection);
 $("#rotationSlider").addEventListener("input", (e) => setRotation(parseFloat(e.target.value)));
 $("#rotationResetBtn").addEventListener("click", () => setRotation(0));
 
-// Wrapped in closures, not passed directly: toggleSim/resetSim are defined
-// in redlight.js, which loads AFTER this file - a bare reference here would
-// try to resolve the identifier immediately (at wiring time) and throw
-// "toggleSim is not defined", instead of only at actual click time (by
-// which every script has finished loading).
-$("#simPlayBtn").addEventListener("click", () => toggleSim());
-$("#simResetBtn").addEventListener("click", () => resetSim());
+// The traffic-light clock's buttons, on the editor page only: in the viewer the
+// lights follow the live engine (sim-client.js). Wrapped in closures, not
+// passed directly: toggleSim/resetSim are defined in redlight.js, which loads
+// after this file.
+if ($("#simPlayBtn")) {
+  $("#simPlayBtn").addEventListener("click", () => toggleSim());
+  $("#simResetBtn").addEventListener("click", () => resetSim());
 
-$("#simSpeedSlider").addEventListener("input", (e) => {
-  setSimSpeed(parseFloat(e.target.value));
-  updateSimPresetButtons();
-});
-$("#simSpeedSlider").addEventListener("change", () => { Config.simSpeedMultiplier = Sim.speedMultiplier; saveConfig(); });
-
-for (const btn of document.querySelectorAll(".sim-preset-btn")) {
-  btn.addEventListener("click", () => {
-    const v = setSimSpeed(parseFloat(btn.dataset.speed));
-    $("#simSpeedSlider").value = String(v);
+  $("#simSpeedSlider").addEventListener("input", (e) => {
+    setSimSpeed(parseFloat(e.target.value));
     updateSimPresetButtons();
-    Config.simSpeedMultiplier = v;
+  });
+  $("#simSpeedSlider").addEventListener("change", () => { Config.simSpeedMultiplier = Sim.speedMultiplier; saveConfig(); });
+
+  for (const btn of document.querySelectorAll(".sim-preset-btn")) {
+    btn.addEventListener("click", () => {
+      const v = setSimSpeed(parseFloat(btn.dataset.speed));
+      $("#simSpeedSlider").value = String(v);
+      updateSimPresetButtons();
+      Config.simSpeedMultiplier = v;
+      saveConfig();
+    });
+  }
+
+  $("#simDurationHoursInput").addEventListener("change", (e) => {
+    const v = parseFloat(e.target.value);
+    const hours = setSimDurationHours(Number.isFinite(v) ? v : 0);
+    e.target.value = String(hours);
+    Config.simDurationHours = hours;
     saveConfig();
   });
 }
@@ -2471,14 +2508,6 @@ function updateSimPresetButtons() {
     btn.classList.toggle("active", parseFloat(btn.dataset.speed) === Sim.speedMultiplier);
   }
 }
-
-$("#simDurationHoursInput").addEventListener("change", (e) => {
-  const v = parseFloat(e.target.value);
-  const hours = setSimDurationHours(Number.isFinite(v) ? v : 0);
-  e.target.value = String(hours);
-  Config.simDurationHours = hours;
-  saveConfig();
-});
 
 $("#arrowsToggleBtn").addEventListener("click", () => {
   Config.showDirectionArrows = !Config.showDirectionArrows;

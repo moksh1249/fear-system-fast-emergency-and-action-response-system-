@@ -1,0 +1,1332 @@
+{
+ "sumo": [
+  {
+   "name": "Normal traffic",
+   "runs": 20,
+   "rows": [
+    {
+     "key": "none-ft",
+     "label": "Fixed timings, no priority",
+     "late": [
+      78.0,
+      71.5,
+      84.5
+     ],
+     "extra": [
+      0.3,
+      -0.19,
+      0.76
+     ],
+     "delay": [
+      109.16,
+      99.67,
+      118.66
+     ],
+     "ratio": [
+      2.52,
+      2.35,
+      2.69
+     ],
+     "queue": [
+      36.05,
+      29.15,
+      43.0
+     ],
+     "p": {
+      "late": 0.0001,
+      "delay": 0.304
+     },
+     "diff": {
+      "late": [
+       -62.5,
+       -68.0,
+       -57.0
+      ],
+      "delay": [
+       -2.2,
+       -6.26,
+       1.8
+      ]
+     }
+    },
+    {
+     "key": "none-mp",
+     "label": "Adaptive, no priority",
+     "late": [
+      89.5,
+      84.0,
+      94.0
+     ],
+     "extra": [
+      1.45,
+      0.6,
+      2.36
+     ],
+     "delay": [
+      100.92,
+      88.41,
+      112.92
+     ],
+     "ratio": [
+      3.72,
+      3.46,
+      3.98
+     ],
+     "queue": [
+      33.05,
+      23.65,
+      42.25
+     ],
+     "p": {
+      "late": 0.0001,
+      "delay": 0.0002
+     },
+     "diff": {
+      "late": [
+       -74.0,
+       -79.5,
+       -69.0
+      ],
+      "delay": [
+       6.05,
+       4.04,
+       8.06
+      ]
+     }
+    },
+    {
+     "key": "greedy-ft",
+     "label": "Fixed timings, nearest first",
+     "late": [
+      25.5,
+      16.5,
+      34.5
+     ],
+     "extra": [
+      20.57,
+      17.42,
+      23.83
+     ],
+     "delay": [
+      129.43,
+      117.68,
+      141.18
+     ],
+     "ratio": [
+      1.52,
+      1.46,
+      1.59
+     ],
+     "queue": [
+      58.0,
+      48.8,
+      67.5
+     ],
+     "p": {
+      "late": 0.0045,
+      "delay": 0.0001
+     },
+     "diff": {
+      "late": [
+       -10.0,
+       -16.5,
+       -4.5
+      ],
+      "delay": [
+       -22.47,
+       -25.94,
+       -19.04
+      ]
+     }
+    },
+    {
+     "key": "greedy-mp-1",
+     "label": "Adaptive, nearest first, 1 ahead",
+     "late": [
+      31.5,
+      20.5,
+      42.5
+     ],
+     "extra": [
+      3.64,
+      1.82,
+      5.24
+     ],
+     "delay": [
+      103.11,
+      91.1,
+      114.86
+     ],
+     "ratio": [
+      1.55,
+      1.48,
+      1.63
+     ],
+     "queue": [
+      39.65,
+      29.9,
+      49.35
+     ],
+     "p": {
+      "late": 0.0002,
+      "delay": 0.0004
+     },
+     "diff": {
+      "late": [
+       -16.0,
+       -23.0,
+       -9.5
+      ],
+      "delay": [
+       3.86,
+       2.24,
+       5.52
+      ]
+     }
+    },
+    {
+     "key": "greedy-mp",
+     "label": "Adaptive, nearest first, 2 ahead",
+     "late": [
+      18.5,
+      11.0,
+      26.0
+     ],
+     "extra": [
+      14.86,
+      12.16,
+      17.76
+     ],
+     "delay": [
+      114.33,
+      100.92,
+      127.74
+     ],
+     "ratio": [
+      1.47,
+      1.41,
+      1.54
+     ],
+     "queue": [
+      60.7,
+      46.35,
+      75.2
+     ],
+     "p": {
+      "late": 0.3482,
+      "delay": 0.0001
+     },
+     "diff": {
+      "late": [
+       -3.0,
+       -8.0,
+       2.0
+      ],
+      "delay": [
+       -7.37,
+       -9.39,
+       -5.6
+      ]
+     }
+    },
+    {
+     "key": "greedy-mp-3",
+     "label": "Adaptive, nearest first, 3 ahead",
+     "late": [
+      18.0,
+      11.0,
+      25.5
+     ],
+     "extra": [
+      26.05,
+      21.66,
+      30.87
+     ],
+     "delay": [
+      125.52,
+      110.5,
+      140.6
+     ],
+     "ratio": [
+      1.47,
+      1.41,
+      1.54
+     ],
+     "queue": [
+      71.05,
+      57.45,
+      84.85
+     ],
+     "p": {
+      "late": 0.5167,
+      "delay": 0.0001
+     },
+     "diff": {
+      "late": [
+       -2.5,
+       -8.5,
+       3.5
+      ],
+      "delay": [
+       -18.55,
+       -22.32,
+       -14.96
+      ]
+     }
+    },
+    {
+     "key": "urgent-mp-1",
+     "label": "Adaptive, most urgent first, 1 ahead",
+     "late": [
+      29.0,
+      18.0,
+      40.0
+     ],
+     "extra": [
+      3.86,
+      2.34,
+      5.28
+     ],
+     "delay": [
+      103.34,
+      91.16,
+      115.23
+     ],
+     "ratio": [
+      1.58,
+      1.5,
+      1.66
+     ],
+     "queue": [
+      39.25,
+      29.95,
+      48.9
+     ],
+     "p": {
+      "late": 0.0045,
+      "delay": 0.0004
+     },
+     "diff": {
+      "late": [
+       -13.5,
+       -21.5,
+       -6.0
+      ],
+      "delay": [
+       3.63,
+       2.11,
+       5.23
+      ]
+     }
+    },
+    {
+     "key": "urgent-mp",
+     "label": "Adaptive, most urgent first, 2 ahead",
+     "late": [
+      15.5,
+      9.0,
+      22.0
+     ],
+     "extra": [
+      16.23,
+      13.47,
+      19.22
+     ],
+     "delay": [
+      115.7,
+      101.86,
+      129.23
+     ],
+     "ratio": [
+      1.53,
+      1.46,
+      1.59
+     ],
+     "queue": [
+      58.0,
+      45.3,
+      70.8
+     ],
+     "p": {
+      "late": 1.0,
+      "delay": 0.0001
+     },
+     "diff": {
+      "late": [
+       0.0,
+       -4.0,
+       4.0
+      ],
+      "delay": [
+       -8.73,
+       -11.03,
+       -6.74
+      ]
+     }
+    },
+    {
+     "key": "urgent-mp-3",
+     "label": "Adaptive, most urgent first, 3 ahead",
+     "late": [
+      20.0,
+      12.0,
+      28.0
+     ],
+     "extra": [
+      29.99,
+      24.99,
+      36.16
+     ],
+     "delay": [
+      129.46,
+      113.84,
+      145.47
+     ],
+     "ratio": [
+      1.58,
+      1.51,
+      1.65
+     ],
+     "queue": [
+      71.6,
+      58.85,
+      84.45
+     ],
+     "p": {
+      "late": 0.2639,
+      "delay": 0.0001
+     },
+     "diff": {
+      "late": [
+       -4.5,
+       -11.5,
+       2.0
+      ],
+      "delay": [
+       -22.49,
+       -27.45,
+       -18.55
+      ]
+     }
+    },
+    {
+     "key": "nco",
+     "label": "FEAR-NCO",
+     "late": [
+      15.5,
+      9.5,
+      21.5
+     ],
+     "extra": [
+      7.5,
+      5.57,
+      9.42
+     ],
+     "delay": [
+      106.97,
+      94.22,
+      119.39
+     ],
+     "ratio": [
+      1.52,
+      1.46,
+      1.57
+     ],
+     "queue": [
+      44.8,
+      33.65,
+      56.1
+     ],
+     "p": {
+      "late": null,
+      "delay": null
+     },
+     "diff": {
+      "late": null,
+      "delay": null
+     }
+    }
+   ]
+  },
+  {
+   "name": "Heavy traffic (40% more)",
+   "runs": 20,
+   "rows": [
+    {
+     "key": "none-ft",
+     "label": "Fixed timings, no priority",
+     "late": [
+      83.5,
+      78.0,
+      89.0
+     ],
+     "extra": [
+      0.6,
+      -0.6,
+      1.87
+     ],
+     "delay": [
+      163.94,
+      139.53,
+      188.11
+     ],
+     "ratio": [
+      3.15,
+      2.82,
+      3.49
+     ],
+     "queue": [
+      73.8,
+      58.35,
+      90.15
+     ],
+     "p": {
+      "late": 0.0001,
+      "delay": 0.3249
+     },
+     "diff": {
+      "late": [
+       -57.5,
+       -63.0,
+       -52.0
+      ],
+      "delay": [
+       3.98,
+       -3.42,
+       11.63
+      ]
+     }
+    },
+    {
+     "key": "none-mp",
+     "label": "Adaptive, no priority",
+     "late": [
+      97.0,
+      94.5,
+      99.0
+     ],
+     "extra": [
+      0.46,
+      -1.07,
+      1.92
+     ],
+     "delay": [
+      160.55,
+      129.51,
+      190.59
+     ],
+     "ratio": [
+      4.88,
+      4.46,
+      5.31
+     ],
+     "queue": [
+      66.6,
+      48.75,
+      83.7
+     ],
+     "p": {
+      "late": 0.0001,
+      "delay": 0.0001
+     },
+     "diff": {
+      "late": [
+       -71.0,
+       -78.5,
+       -63.5
+      ],
+      "delay": [
+       7.37,
+       4.95,
+       10.16
+      ]
+     }
+    },
+    {
+     "key": "greedy-ft",
+     "label": "Fixed timings, nearest first",
+     "late": [
+      32.5,
+      22.0,
+      42.5
+     ],
+     "extra": [
+      23.29,
+      19.76,
+      27.3
+     ],
+     "delay": [
+      186.64,
+      160.83,
+      211.87
+     ],
+     "ratio": [
+      1.66,
+      1.56,
+      1.75
+     ],
+     "queue": [
+      89.35,
+      71.1,
+      108.4
+     ],
+     "p": {
+      "late": 0.1503,
+      "delay": 0.0004
+     },
+     "diff": {
+      "late": [
+       -6.5,
+       -14.0,
+       1.0
+      ],
+      "delay": [
+       -18.71,
+       -25.95,
+       -11.4
+      ]
+     }
+    },
+    {
+     "key": "greedy-mp-1",
+     "label": "Adaptive, nearest first, 1 ahead",
+     "late": [
+      38.5,
+      29.0,
+      48.0
+     ],
+     "extra": [
+      3.85,
+      1.26,
+      6.46
+     ],
+     "delay": [
+      163.94,
+      133.06,
+      193.52
+     ],
+     "ratio": [
+      1.7,
+      1.61,
+      1.79
+     ],
+     "queue": [
+      75.5,
+      57.7,
+      92.55
+     ],
+     "p": {
+      "late": 0.0024,
+      "delay": 0.0003
+     },
+     "diff": {
+      "late": [
+       -12.5,
+       -19.0,
+       -6.0
+      ],
+      "delay": [
+       3.98,
+       2.2,
+       5.95
+      ]
+     }
+    },
+    {
+     "key": "greedy-mp",
+     "label": "Adaptive, nearest first, 2 ahead",
+     "late": [
+      23.5,
+      15.5,
+      31.0
+     ],
+     "extra": [
+      16.72,
+      12.56,
+      21.55
+     ],
+     "delay": [
+      176.81,
+      144.89,
+      208.26
+     ],
+     "ratio": [
+      1.58,
+      1.51,
+      1.65
+     ],
+     "queue": [
+      87.8,
+      69.2,
+      106.5
+     ],
+     "p": {
+      "late": 0.5873,
+      "delay": 0.0001
+     },
+     "diff": {
+      "late": [
+       2.5,
+       -4.5,
+       9.5
+      ],
+      "delay": [
+       -8.89,
+       -11.37,
+       -6.55
+      ]
+     }
+    },
+    {
+     "key": "greedy-mp-3",
+     "label": "Adaptive, nearest first, 3 ahead",
+     "late": [
+      22.0,
+      14.5,
+      30.0
+     ],
+     "extra": [
+      29.37,
+      24.32,
+      34.86
+     ],
+     "delay": [
+      189.46,
+      157.81,
+      220.92
+     ],
+     "ratio": [
+      1.55,
+      1.48,
+      1.62
+     ],
+     "queue": [
+      92.6,
+      75.7,
+      108.45
+     ],
+     "p": {
+      "late": 0.3119,
+      "delay": 0.0001
+     },
+     "diff": {
+      "late": [
+       4.0,
+       -2.5,
+       10.5
+      ],
+      "delay": [
+       -21.54,
+       -25.14,
+       -18.11
+      ]
+     }
+    },
+    {
+     "key": "urgent-mp-1",
+     "label": "Adaptive, most urgent first, 1 ahead",
+     "late": [
+      39.5,
+      29.0,
+      50.5
+     ],
+     "extra": [
+      3.87,
+      1.7,
+      6.02
+     ],
+     "delay": [
+      163.96,
+      132.63,
+      194.13
+     ],
+     "ratio": [
+      1.73,
+      1.63,
+      1.82
+     ],
+     "queue": [
+      79.85,
+      60.85,
+      98.95
+     ],
+     "p": {
+      "late": 0.0025,
+      "delay": 0.0001
+     },
+     "diff": {
+      "late": [
+       -13.5,
+       -20.5,
+       -6.5
+      ],
+      "delay": [
+       3.96,
+       2.51,
+       5.8
+      ]
+     }
+    },
+    {
+     "key": "urgent-mp",
+     "label": "Adaptive, most urgent first, 2 ahead",
+     "late": [
+      23.0,
+      15.5,
+      30.5
+     ],
+     "extra": [
+      18.25,
+      13.84,
+      22.99
+     ],
+     "delay": [
+      178.34,
+      146.19,
+      209.84
+     ],
+     "ratio": [
+      1.64,
+      1.57,
+      1.71
+     ],
+     "queue": [
+      84.7,
+      68.55,
+      99.6
+     ],
+     "p": {
+      "late": 0.4862,
+      "delay": 0.0001
+     },
+     "diff": {
+      "late": [
+       3.0,
+       -4.0,
+       10.0
+      ],
+      "delay": [
+       -10.42,
+       -13.26,
+       -7.59
+      ]
+     }
+    },
+    {
+     "key": "urgent-mp-3",
+     "label": "Adaptive, most urgent first, 3 ahead",
+     "late": [
+      25.0,
+      16.5,
+      33.5
+     ],
+     "extra": [
+      32.68,
+      27.21,
+      38.29
+     ],
+     "delay": [
+      192.78,
+      161.24,
+      224.32
+     ],
+     "ratio": [
+      1.66,
+      1.57,
+      1.75
+     ],
+     "queue": [
+      97.7,
+      79.75,
+      115.25
+     ],
+     "p": {
+      "late": 0.8888,
+      "delay": 0.0001
+     },
+     "diff": {
+      "late": [
+       1.0,
+       -6.0,
+       7.5
+      ],
+      "delay": [
+       -24.86,
+       -28.45,
+       -21.16
+      ]
+     }
+    },
+    {
+     "key": "nco",
+     "label": "FEAR-NCO",
+     "late": [
+      26.0,
+      17.5,
+      34.5
+     ],
+     "extra": [
+      7.83,
+      5.29,
+      10.9
+     ],
+     "delay": [
+      167.93,
+      136.73,
+      198.34
+     ],
+     "ratio": [
+      1.63,
+      1.56,
+      1.7
+     ],
+     "queue": [
+      77.85,
+      58.85,
+      96.7
+     ],
+     "p": {
+      "late": null,
+      "delay": null
+     },
+     "diff": {
+      "late": null,
+      "delay": null
+     }
+    }
+   ]
+  }
+ ],
+ "parts": [
+  {
+   "key": "nco-joint",
+   "label": "Routes chosen before the signals",
+   "late": [
+    41.0,
+    27.0,
+    54.5
+   ],
+   "extra": [
+    9.73,
+    7.11,
+    12.31
+   ],
+   "p": [
+    0.0058,
+    0.0875
+   ]
+  },
+  {
+   "key": "nco-divert",
+   "label": "No advice to drivers",
+   "late": [
+    33.5,
+    24.0,
+    43.0
+   ],
+   "extra": [
+    6.56,
+    4.33,
+    9.01
+   ],
+   "p": [
+    0.062,
+    0.1113
+   ]
+  },
+  {
+   "key": "nco-regret",
+   "label": "Most urgent always first",
+   "late": [
+    24.5,
+    17.0,
+    31.5
+   ],
+   "extra": [
+    7.34,
+    4.21,
+    11.26
+   ],
+   "p": [
+    0.6695,
+    0.7964
+   ]
+  },
+  {
+   "key": "nco-wake",
+   "label": "Ignore queues left behind",
+   "late": [
+    29.5,
+    20.0,
+    39.5
+   ],
+   "extra": [
+    5.34,
+    3.18,
+    7.52
+   ],
+   "p": [
+    0.4412,
+    0.0155
+   ]
+  },
+  {
+   "key": "nco-lead",
+   "label": "Always the same green lead",
+   "late": [
+    26.0,
+    17.5,
+    35.0
+   ],
+   "extra": [
+    8.66,
+    5.84,
+    11.79
+   ],
+   "p": [
+    1.0,
+    0.2701
+   ]
+  },
+  {
+   "key": "nco-ledger",
+   "label": "No giving back lost green",
+   "late": [
+    21.5,
+    14.5,
+    29.5
+   ],
+   "extra": [
+    7.22,
+    4.82,
+    9.69
+   ],
+   "p": [
+    0.1311,
+    0.7666
+   ]
+  },
+  {
+   "key": "nco-hold",
+   "label": "No holding back of cars",
+   "late": [
+    23.5,
+    15.5,
+    32.5
+   ],
+   "extra": [
+    4.86,
+    2.64,
+    7.32
+   ],
+   "p": [
+    0.4739,
+    0.0007
+   ]
+  },
+  {
+   "key": "nco-commit",
+   "label": "Free to change its mind late",
+   "late": [
+    24.0,
+    16.0,
+    33.0
+   ],
+   "extra": [
+    5.58,
+    3.29,
+    7.86
+   ],
+   "p": [
+    0.5988,
+    0.03
+   ]
+  },
+  {
+   "key": "nco",
+   "label": "Complete FEAR-NCO",
+   "late": [
+    26.0,
+    17.5,
+    34.5
+   ],
+   "extra": [
+    7.83,
+    5.3,
+    10.88
+   ],
+   "p": null
+  }
+ ],
+ "comply": [
+  {
+   "key": "0.0",
+   "label": "0% follow it",
+   "late": [
+    33.5,
+    24.0,
+    43.0
+   ],
+   "extra": [
+    6.56,
+    4.35,
+    9.06
+   ],
+   "p": [
+    0.0587,
+    0.1095
+   ]
+  },
+  {
+   "key": "0.25",
+   "label": "25% follow it",
+   "late": [
+    30.5,
+    20.5,
+    41.5
+   ],
+   "extra": [
+    5.39,
+    3.25,
+    7.57
+   ],
+   "p": [
+    0.2829,
+    0.0115
+   ]
+  },
+  {
+   "key": "0.5",
+   "label": "50% follow it",
+   "late": [
+    26.0,
+    17.5,
+    34.5
+   ],
+   "extra": [
+    7.83,
+    5.27,
+    10.83
+   ],
+   "p": null
+  },
+  {
+   "key": "0.75",
+   "label": "75% follow it",
+   "late": [
+    21.0,
+    14.0,
+    29.0
+   ],
+   "extra": [
+    5.94,
+    3.87,
+    8.08
+   ],
+   "p": [
+    0.091,
+    0.1325
+   ]
+  },
+  {
+   "key": "1.0",
+   "label": "100% follow it",
+   "late": [
+    16.5,
+    10.5,
+    23.0
+   ],
+   "extra": [
+    7.82,
+    5.53,
+    10.38
+   ],
+   "p": [
+    0.0024,
+    0.9855
+   ]
+  }
+ ],
+ "ghaziabad": {
+  "days": 3,
+  "calls": 169,
+  "trips": 36732,
+  "rows": [
+   {
+    "key": "default",
+    "label": "Fixed timings",
+    "response": [
+     5.47,
+     4.62,
+     6.39
+    ],
+    "p90": 15.19,
+    "late": 20.1,
+    "finished": 53.0,
+    "trip": 13.09
+   },
+   {
+    "key": "emergency",
+    "label": "Fixed + emergency priority",
+    "response": [
+     5.29,
+     4.42,
+     6.25
+    ],
+    "p90": 15.21,
+    "late": 16.0,
+    "finished": 52.7,
+    "trip": 13.31
+   },
+   {
+    "key": "density",
+    "label": "Adaptive + emergency priority",
+    "response": [
+     5.13,
+     4.13,
+     6.32
+    ],
+    "p90": 11.8,
+    "late": 14.8,
+    "finished": 60.6,
+    "trip": 9.9
+   },
+   {
+    "key": "nco",
+    "label": "FEAR-NCO",
+    "response": [
+     5.09,
+     4.2,
+     6.1
+    ],
+    "p90": 13.08,
+    "late": 15.4,
+    "finished": 60.8,
+    "trip": 9.71
+   }
+  ],
+  "diffs": [
+   {
+    "a": "emergency",
+    "b": "default",
+    "response": {
+     "mean": -0.1808,
+     "low": -0.5538,
+     "high": 0.2037,
+     "p": 0.3614,
+     "pairs": 169
+    },
+    "tripByDay": [
+     -0.15,
+     0.19,
+     0.61
+    ]
+   },
+   {
+    "a": "density",
+    "b": "default",
+    "response": {
+     "mean": -0.3407,
+     "low": -1.0646,
+     "high": 0.4889,
+     "p": 0.4121,
+     "pairs": 169
+    },
+    "tripByDay": [
+     -3.5,
+     -3.09,
+     -2.99
+    ]
+   },
+   {
+    "a": "nco",
+    "b": "default",
+    "response": {
+     "mean": -0.3838,
+     "low": -0.8111,
+     "high": 0.0669,
+     "p": 0.0871,
+     "pairs": 169
+    },
+    "tripByDay": [
+     -3.55,
+     -3.36,
+     -3.23
+    ]
+   },
+   {
+    "a": "nco",
+    "b": "density",
+    "response": {
+     "mean": -0.0431,
+     "low": -0.8488,
+     "high": 0.6553,
+     "p": 0.915,
+     "pairs": 169
+    },
+    "tripByDay": [
+     -0.04,
+     -0.27,
+     -0.24
+    ]
+   }
+  ],
+  "extra": {
+   "1": {
+    "advised": 10854,
+    "followedAdvice": 5374,
+    "emergencyConflicts": 142,
+    "redEntries": 85,
+    "untangled": 203
+   },
+   "2": {
+    "advised": 12602,
+    "followedAdvice": 6263,
+    "emergencyConflicts": 195,
+    "redEntries": 111,
+    "untangled": 190
+   },
+   "3": {
+    "advised": 10136,
+    "followedAdvice": 5085,
+    "emergencyConflicts": 15,
+    "redEntries": 107,
+    "untangled": 224
+   }
+  }
+ },
+ "found": [
+  [
+   "With several emergencies, FEAR-NCO is as punctual as the best simple rules and holds up other traffic less.",
+   "On SUMO in normal traffic, 15.5% of calls were late, the same as \"most urgent first, 2 junctions ahead\". Cars lost 107 s per trip instead of 116 s. In heavy traffic the picture is the same: no clear difference in late calls, 168 s instead of 178 s per car."
+  ],
+  [
+   "It costs other traffic about half as much.",
+   "The extra delay that ten emergencies cause falls from 15 to 16 s per car under the simple rules to 7.5 s, in normal traffic."
+  ],
+  [
+   "The simple rules can be gentle or punctual, not both.",
+   "Turning lights green only 1 junction ahead costs cars even less than FEAR-NCO, but then about twice as many calls are late in normal traffic."
+  ],
+  [
+   "Planning routes and lights together matters most.",
+   "Without it, 41% of calls were late in heavy traffic instead of 26%. Advice to drivers also seems to help (33.5% late without it, p = 0.06), more so the more drivers follow it."
+  ],
+  [
+   "On the Ghaziabad map, adaptive lights are what helps.",
+   "With adaptive lights, with or without FEAR-NCO, other people's trips took about a quarter less time than with fixed timings (9.7 to 9.9 min instead of 13.1) and more of them got through. FEAR-NCO was slightly ahead for other traffic on each of the three days."
+  ],
+  [
+   "For response times in Ghaziabad, no method is proven better yet.",
+   "All averages lie between 5.1 and 5.5 minutes, and the differences are within chance, also between FEAR-NCO and plain adaptive lights (p = 0.92). Only 42 junctions on that map have lights, which limits what any signal method can do."
+  ]
+ ],
+ "limits": [
+  "Everything here is simulated. There are no measured traffic counts or real response times for Ghaziabad behind it.",
+  "The SUMO study uses a 5 \u00d7 5 grid where every junction has lights. That suits methods that work through traffic lights; a real city has far fewer.",
+  "Four parts of FEAR-NCO did not earn their place: giving back lost green showed no benefit, and counting the queues left behind, holding back cars and sticking to a late decision each made other traffic slower without clearly fewer late calls. A simpler version is the next step.",
+  "With 8 vehicles going to one place, FEAR-NCO had no fewer late calls than the simple rules. Its advantage there is only in the delay of other traffic.",
+  "The study reports many comparisons. About 1 in 20 looks significant by luck alone, so only the clear ones (p below 0.01) should be relied on.",
+  "The simple rules it is compared with are the usual ones, written for this study. The methods of other published papers were not re-run."
+ ]
+}

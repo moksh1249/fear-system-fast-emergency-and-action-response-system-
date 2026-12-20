@@ -1,0 +1,346 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FEAR-NCO research results</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
+<script>
+(function () {
+  var t = new URLSearchParams(location.search).get("theme");
+  if (t !== "auto") document.documentElement.setAttribute("data-theme", t === "dark" ? "dark" : "light");
+})();
+</script>
+<style>
+
+.viz-root {
+  color-scheme: light;
+  --font: 'Space Grotesk', 'Segoe UI', system-ui, -apple-system, Arial, sans-serif;
+  --page: #f5f0e8; --band: #faf3e0; --surface-1: #ffffff; --ink: #1a1a2e; --shadow: #1a1a2e;
+  --text-primary: #1a1a2e; --text-secondary: #5f5870; --grid: #e6dfd2; --axis: #1a1a2e;
+  --accent: #4361ee; --highlight: #ffd166; --good: #0a7a50; --danger: #ef476f; --road: #d8d0c2;
+  --series-1: #4361ee; --series-2: #f77f00; --series-3: #06a77d; --series-4: #b5179e;
+  --engine-1: #7209b7; --engine-2: #a67c00;
+}
+@media (prefers-color-scheme: dark) {
+  :root:where(:not([data-theme="light"])) .viz-root {
+    color-scheme: dark;
+    --page: #10101f; --band: #1a1a2e; --surface-1: #1a1a2e; --ink: #f5f0e8; --shadow: #000000;
+    --text-primary: #f5f0e8; --text-secondary: #b4adbf; --grid: #2e2e4a; --axis: #b4adbf;
+    --accent: #6b83f2; --highlight: #ffd166; --good: #3ddc97; --danger: #ef476f; --road: #34344f;
+    --series-1: #6b83f2; --series-2: #e8730a; --series-3: #05a87d; --series-4: #d04fc0; --engine-1: #b56cf0; --engine-2: #b08a00;
+  }
+}
+:root[data-theme="dark"] .viz-root {
+  color-scheme: dark;
+  --page: #10101f; --band: #1a1a2e; --surface-1: #1a1a2e; --ink: #f5f0e8; --shadow: #000000;
+  --text-primary: #f5f0e8; --text-secondary: #b4adbf; --grid: #2e2e4a; --axis: #b4adbf;
+  --accent: #6b83f2; --highlight: #ffd166; --good: #3ddc97; --danger: #ef476f; --road: #34344f;
+  --series-1: #6b83f2; --series-2: #e8730a; --series-3: #05a87d; --series-4: #d04fc0; --engine-1: #b56cf0; --engine-2: #b08a00;
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+.viz-root { background: var(--page); color: var(--text-primary); font: 14px/1.45 var(--font); min-height: 100vh; }
+.band { background: var(--band); border-bottom: 3px solid var(--ink); padding: 16px clamp(14px, 3vw, 36px) 14px; }
+.band .kicker { display: inline-block; font-weight: 700; font-size: 12px; letter-spacing: .6px; text-transform: uppercase;
+  background: var(--accent); color: #fff; border: 2px solid var(--ink); border-radius: 6px; padding: 2px 8px; box-shadow: 2px 2px 0 var(--shadow); }
+h1 { font-size: 26px; font-weight: 700; letter-spacing: -0.5px; margin: 10px 0 4px; }
+h2 { font-size: 19px; font-weight: 700; letter-spacing: -0.3px; margin: 38px 0 4px; display: flex; align-items: center; gap: 10px; }
+h2::before { content: ""; width: 14px; height: 14px; background: var(--highlight); border: 2px solid var(--ink); border-radius: 3px; box-shadow: 2px 2px 0 var(--shadow); }
+h3 { font-size: 15px; font-weight: 700; margin: 0 0 2px; }
+.content { padding: 8px clamp(14px, 3vw, 36px) 60px; }
+.sub { color: var(--text-secondary); margin: 0 0 14px; max-width: 72em; }
+.card { background: var(--surface-1); border: 3px solid var(--ink); border-radius: 8px; box-shadow: 5px 5px 0 var(--shadow); padding: 16px 18px 14px; position: relative; min-width: 0; }
+.chip { display: inline-flex; align-items: center; gap: 6px; background: var(--surface-1); border: 2px solid var(--ink); border-radius: 6px; padding: 3px 9px; box-shadow: 2px 2px 0 var(--shadow); font-size: 13px; }
+.chip b { font-weight: 700; }
+.key-box { width: 14px; height: 14px; border-radius: 3px; display: inline-block; border: 2px solid var(--ink); flex-shrink: 0; }
+.key-line { width: 16px; height: 3px; border-radius: 2px; display: inline-block; }
+button.tv, select, .btn { font: 600 12.5px var(--font); color: var(--text-primary); background: var(--surface-1); border: 2px solid var(--ink); border-radius: 6px;
+  padding: 3px 10px; cursor: pointer; box-shadow: 2px 2px 0 var(--shadow); transition: transform .1s, box-shadow .1s; }
+button.tv:hover, .btn:hover { transform: translate(1px, 1px); box-shadow: 1px 1px 0 var(--shadow); }
+button.tv:active, .btn:active { transform: translate(2px, 2px); box-shadow: none; }
+button:focus-visible, select:focus-visible, input:focus-visible, [tabindex]:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+table { border-collapse: collapse; width: 100%; font-size: 13px; }
+th, td { text-align: right; padding: 6px 8px; border-bottom: 1px solid var(--grid); white-space: nowrap; font-variant-numeric: tabular-nums; }
+th:first-child, td:first-child { text-align: left; white-space: normal; }
+th { font-weight: 700; font-size: 12px; text-transform: uppercase; letter-spacing: .3px; border-bottom: 2px solid var(--ink); }
+td.best { background: var(--highlight); color: #1a1a2e; font-weight: 700; }
+.best-tag { font-weight: 700; font-size: 12px; margin-left: 4px; }
+.table-wrap { overflow-x: auto; }
+.hidden { display: none !important; }
+.tip { position: fixed; pointer-events: none; background: var(--surface-1); color: var(--text-primary); border: 2px solid var(--ink); border-radius: 6px;
+  padding: 8px 10px; box-shadow: 3px 3px 0 var(--shadow); font: 12.5px var(--font); z-index: 10; min-width: 160px; max-width: 340px; }
+.tip .t { color: var(--text-secondary); margin-bottom: 4px; font-weight: 600; }
+.tip .r { display: flex; align-items: center; gap: 8px; }
+.tip .r b { font-weight: 700; min-width: 52px; }
+.tip .r span:not(.key-line) { color: var(--text-secondary); }
+svg { display: block; width: 100%; height: auto; overflow: visible; }
+svg text { font: 11.5px var(--font); fill: var(--text-secondary); font-variant-numeric: tabular-nums; }
+svg text.val { fill: var(--text-primary); font-size: 12.5px; font-weight: 600; }
+svg .gridline { stroke: var(--grid); stroke-width: 1; }
+svg .baseline { stroke: var(--axis); stroke-width: 1; }
+svg .xhair { stroke: var(--text-secondary); stroke-width: 1; }
+
+.prose { max-width: 78ch; line-height: 1.6; margin: 0 0 14px; }
+.prose li { margin: 4px 0; }
+.verdict { border-left: 8px solid var(--series-4); }
+a { color: var(--accent); font-weight: 600; }
+svg.dots { max-width: 680px; }
+svg.dots text.val { paint-order: stroke; stroke: var(--surface-1); stroke-width: 4px; }
+
+.settings { display: flex; flex-wrap: wrap; gap: 8px 10px; margin: 12px 0 2px; }
+.legend { display: flex; flex-wrap: wrap; gap: 8px 10px; margin: 12px 0 0; }
+.grid { display: grid; gap: 18px; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); }
+.grid.wide { grid-template-columns: repeat(auto-fill, minmax(min(100%, 540px), 1fr)); }
+.card .note { color: var(--text-secondary); font-size: 12.5px; margin: 0 0 10px; }
+.card .tools { position: absolute; top: 13px; right: 14px; }
+.bar-row:hover path.bar, .bar-row:focus path.bar { filter: brightness(1.1); }
+.failed { border: 3px solid var(--ink); background: var(--danger); color: #fff; font-weight: 700; padding: 10px 14px; border-radius: 8px; box-shadow: 4px 4px 0 var(--shadow); margin: 14px 0 0; }
+.scoreboard td, .scoreboard th { padding: 8px 10px; }
+.scoreboard td:first-child { font-weight: 600; }
+.scoreboard th .key-box { vertical-align: -2px; margin-right: 6px; }
+dl.defs { display: grid; grid-template-columns: max-content 1fr; gap: 6px 20px; margin: 0; }
+dl.defs dt { font-weight: 700; }
+dl.defs dd { margin: 0; color: var(--text-secondary); }
+</style>
+</head>
+<body>
+<div class="viz-root" id="root">
+
+<header class="band">
+<span class="kicker">FEAR · Research</span>
+<h1>FEAR-NCO: several emergencies at once</h1>
+<p class="sub">Each emergency vehicle wants green lights all the way. When several need the same junctions, simple rules get in each other's way and in everyone else's. FEAR-NCO plans them together: in which order they pass, by which road, how early each light turns, and which drivers to ask to take another way.</p>
+</header>
+<main class="content">
+<h2>What was found</h2>
+<div class="card verdict" id="found"></div>
+
+<h2>Against other methods, on SUMO</h2>
+<p class="sub" id="sumonote"></p>
+<div id="sumo"></div>
+
+<h2>Which parts matter</h2>
+<p class="sub">Heavy traffic, 10 emergencies, 20 runs each. One part switched off at a time; p compares with the complete method.</p>
+<div class="grid wide" id="parts"></div>
+
+<h2>On the Ghaziabad map</h2>
+<p class="sub" id="ghnote"></p>
+<div class="grid wide" id="gh"></div>
+
+<h2>How far to trust this</h2>
+<div class="card"><ul class="prose" id="limits"></ul></div>
+</main>
+</div>
+<div class="tip hidden" id="tip"></div>
+
+<script>
+const R = {"modes":{},"sumo":[{"name":"Normal traffic","runs":20,"rows":[{"key":"none-ft","label":"Fixed timings, no priority","late":[78.0,71.5,84.5],"extra":[0.3,-0.19,0.76],"delay":[109.16,99.67,118.66],"ratio":[2.52,2.35,2.69],"queue":[36.05,29.15,43.0],"p":{"late":0.0001,"delay":0.304},"diff":{"late":[-62.5,-68.0,-57.0],"delay":[-2.2,-6.26,1.8]}},{"key":"none-mp","label":"Adaptive, no priority","late":[89.5,84.0,94.0],"extra":[1.45,0.6,2.36],"delay":[100.92,88.41,112.92],"ratio":[3.72,3.46,3.98],"queue":[33.05,23.65,42.25],"p":{"late":0.0001,"delay":0.0002},"diff":{"late":[-74.0,-79.5,-69.0],"delay":[6.05,4.04,8.06]}},{"key":"greedy-ft","label":"Fixed timings, nearest first","late":[25.5,16.5,34.5],"extra":[20.57,17.42,23.83],"delay":[129.43,117.68,141.18],"ratio":[1.52,1.46,1.59],"queue":[58.0,48.8,67.5],"p":{"late":0.0045,"delay":0.0001},"diff":{"late":[-10.0,-16.5,-4.5],"delay":[-22.47,-25.94,-19.04]}},{"key":"greedy-mp-1","label":"Adaptive, nearest first, 1 ahead","late":[31.5,20.5,42.5],"extra":[3.64,1.82,5.24],"delay":[103.11,91.1,114.86],"ratio":[1.55,1.48,1.63],"queue":[39.65,29.9,49.35],"p":{"late":0.0002,"delay":0.0004},"diff":{"late":[-16.0,-23.0,-9.5],"delay":[3.86,2.24,5.52]}},{"key":"greedy-mp","label":"Adaptive, nearest first, 2 ahead","late":[18.5,11.0,26.0],"extra":[14.86,12.16,17.76],"delay":[114.33,100.92,127.74],"ratio":[1.47,1.41,1.54],"queue":[60.7,46.35,75.2],"p":{"late":0.3482,"delay":0.0001},"diff":{"late":[-3.0,-8.0,2.0],"delay":[-7.37,-9.39,-5.6]}},{"key":"greedy-mp-3","label":"Adaptive, nearest first, 3 ahead","late":[18.0,11.0,25.5],"extra":[26.05,21.66,30.87],"delay":[125.52,110.5,140.6],"ratio":[1.47,1.41,1.54],"queue":[71.05,57.45,84.85],"p":{"late":0.5167,"delay":0.0001},"diff":{"late":[-2.5,-8.5,3.5],"delay":[-18.55,-22.32,-14.96]}},{"key":"urgent-mp-1","label":"Adaptive, most urgent first, 1 ahead","late":[29.0,18.0,40.0],"extra":[3.86,2.34,5.28],"delay":[103.34,91.16,115.23],"ratio":[1.58,1.5,1.66],"queue":[39.25,29.95,48.9],"p":{"late":0.0045,"delay":0.0004},"diff":{"late":[-13.5,-21.5,-6.0],"delay":[3.63,2.11,5.23]}},{"key":"urgent-mp","label":"Adaptive, most urgent first, 2 ahead","late":[15.5,9.0,22.0],"extra":[16.23,13.47,19.22],"delay":[115.7,101.86,129.23],"ratio":[1.53,1.46,1.59],"queue":[58.0,45.3,70.8],"p":{"late":1.0,"delay":0.0001},"diff":{"late":[0.0,-4.0,4.0],"delay":[-8.73,-11.03,-6.74]}},{"key":"urgent-mp-3","label":"Adaptive, most urgent first, 3 ahead","late":[20.0,12.0,28.0],"extra":[29.99,24.99,36.16],"delay":[129.46,113.84,145.47],"ratio":[1.58,1.51,1.65],"queue":[71.6,58.85,84.45],"p":{"late":0.2639,"delay":0.0001},"diff":{"late":[-4.5,-11.5,2.0],"delay":[-22.49,-27.45,-18.55]}},{"key":"nco","label":"FEAR-NCO","late":[15.5,9.5,21.5],"extra":[7.5,5.57,9.42],"delay":[106.97,94.22,119.39],"ratio":[1.52,1.46,1.57],"queue":[44.8,33.65,56.1],"p":{"late":null,"delay":null},"diff":{"late":null,"delay":null}}]},{"name":"Heavy traffic (40% more)","runs":20,"rows":[{"key":"none-ft","label":"Fixed timings, no priority","late":[83.5,78.0,89.0],"extra":[0.6,-0.6,1.87],"delay":[163.94,139.53,188.11],"ratio":[3.15,2.82,3.49],"queue":[73.8,58.35,90.15],"p":{"late":0.0001,"delay":0.3249},"diff":{"late":[-57.5,-63.0,-52.0],"delay":[3.98,-3.42,11.63]}},{"key":"none-mp","label":"Adaptive, no priority","late":[97.0,94.5,99.0],"extra":[0.46,-1.07,1.92],"delay":[160.55,129.51,190.59],"ratio":[4.88,4.46,5.31],"queue":[66.6,48.75,83.7],"p":{"late":0.0001,"delay":0.0001},"diff":{"late":[-71.0,-78.5,-63.5],"delay":[7.37,4.95,10.16]}},{"key":"greedy-ft","label":"Fixed timings, nearest first","late":[32.5,22.0,42.5],"extra":[23.29,19.76,27.3],"delay":[186.64,160.83,211.87],"ratio":[1.66,1.56,1.75],"queue":[89.35,71.1,108.4],"p":{"late":0.1503,"delay":0.0004},"diff":{"late":[-6.5,-14.0,1.0],"delay":[-18.71,-25.95,-11.4]}},{"key":"greedy-mp-1","label":"Adaptive, nearest first, 1 ahead","late":[38.5,29.0,48.0],"extra":[3.85,1.26,6.46],"delay":[163.94,133.06,193.52],"ratio":[1.7,1.61,1.79],"queue":[75.5,57.7,92.55],"p":{"late":0.0024,"delay":0.0003},"diff":{"late":[-12.5,-19.0,-6.0],"delay":[3.98,2.2,5.95]}},{"key":"greedy-mp","label":"Adaptive, nearest first, 2 ahead","late":[23.5,15.5,31.0],"extra":[16.72,12.56,21.55],"delay":[176.81,144.89,208.26],"ratio":[1.58,1.51,1.65],"queue":[87.8,69.2,106.5],"p":{"late":0.5873,"delay":0.0001},"diff":{"late":[2.5,-4.5,9.5],"delay":[-8.89,-11.37,-6.55]}},{"key":"greedy-mp-3","label":"Adaptive, nearest first, 3 ahead","late":[22.0,14.5,30.0],"extra":[29.37,24.32,34.86],"delay":[189.46,157.81,220.92],"ratio":[1.55,1.48,1.62],"queue":[92.6,75.7,108.45],"p":{"late":0.3119,"delay":0.0001},"diff":{"late":[4.0,-2.5,10.5],"delay":[-21.54,-25.14,-18.11]}},{"key":"urgent-mp-1","label":"Adaptive, most urgent first, 1 ahead","late":[39.5,29.0,50.5],"extra":[3.87,1.7,6.02],"delay":[163.96,132.63,194.13],"ratio":[1.73,1.63,1.82],"queue":[79.85,60.85,98.95],"p":{"late":0.0025,"delay":0.0001},"diff":{"late":[-13.5,-20.5,-6.5],"delay":[3.96,2.51,5.8]}},{"key":"urgent-mp","label":"Adaptive, most urgent first, 2 ahead","late":[23.0,15.5,30.5],"extra":[18.25,13.84,22.99],"delay":[178.34,146.19,209.84],"ratio":[1.64,1.57,1.71],"queue":[84.7,68.55,99.6],"p":{"late":0.4862,"delay":0.0001},"diff":{"late":[3.0,-4.0,10.0],"delay":[-10.42,-13.26,-7.59]}},{"key":"urgent-mp-3","label":"Adaptive, most urgent first, 3 ahead","late":[25.0,16.5,33.5],"extra":[32.68,27.21,38.29],"delay":[192.78,161.24,224.32],"ratio":[1.66,1.57,1.75],"queue":[97.7,79.75,115.25],"p":{"late":0.8888,"delay":0.0001},"diff":{"late":[1.0,-6.0,7.5],"delay":[-24.86,-28.45,-21.16]}},{"key":"nco","label":"FEAR-NCO","late":[26.0,17.5,34.5],"extra":[7.83,5.29,10.9],"delay":[167.93,136.73,198.34],"ratio":[1.63,1.56,1.7],"queue":[77.85,58.85,96.7],"p":{"late":null,"delay":null},"diff":{"late":null,"delay":null}}]}],"parts":[{"key":"nco-joint","label":"Routes chosen before the signals","late":[41.0,27.0,54.5],"extra":[9.73,7.11,12.31],"p":[0.0058,0.0875]},{"key":"nco-divert","label":"No advice to drivers","late":[33.5,24.0,43.0],"extra":[6.56,4.33,9.01],"p":[0.062,0.1113]},{"key":"nco-regret","label":"Most urgent always first","late":[24.5,17.0,31.5],"extra":[7.34,4.21,11.26],"p":[0.6695,0.7964]},{"key":"nco-wake","label":"Ignore queues left behind","late":[29.5,20.0,39.5],"extra":[5.34,3.18,7.52],"p":[0.4412,0.0155]},{"key":"nco-lead","label":"Always the same green lead","late":[26.0,17.5,35.0],"extra":[8.66,5.84,11.79],"p":[1.0,0.2701]},{"key":"nco-ledger","label":"No giving back lost green","late":[21.5,14.5,29.5],"extra":[7.22,4.82,9.69],"p":[0.1311,0.7666]},{"key":"nco-hold","label":"No holding back of cars","late":[23.5,15.5,32.5],"extra":[4.86,2.64,7.32],"p":[0.4739,0.0007]},{"key":"nco-commit","label":"Free to change its mind late","late":[24.0,16.0,33.0],"extra":[5.58,3.29,7.86],"p":[0.5988,0.03]},{"key":"nco","label":"Complete FEAR-NCO","late":[26.0,17.5,34.5],"extra":[7.83,5.3,10.88],"p":null}],"comply":[{"key":"0.0","label":"0% follow it","late":[33.5,24.0,43.0],"extra":[6.56,4.35,9.06],"p":[0.0587,0.1095]},{"key":"0.25","label":"25% follow it","late":[30.5,20.5,41.5],"extra":[5.39,3.25,7.57],"p":[0.2829,0.0115]},{"key":"0.5","label":"50% follow it","late":[26.0,17.5,34.5],"extra":[7.83,5.27,10.83],"p":null},{"key":"0.75","label":"75% follow it","late":[21.0,14.0,29.0],"extra":[5.94,3.87,8.08],"p":[0.091,0.1325]},{"key":"1.0","label":"100% follow it","late":[16.5,10.5,23.0],"extra":[7.82,5.53,10.38],"p":[0.0024,0.9855]}],"ghaziabad":{"days":3,"calls":169,"trips":36732,"rows":[{"key":"default","label":"Fixed timings","response":[5.47,4.62,6.39],"p90":15.19,"late":20.1,"finished":53.0,"trip":13.09},{"key":"emergency","label":"Fixed + emergency priority","response":[5.29,4.42,6.25],"p90":15.21,"late":16.0,"finished":52.7,"trip":13.31},{"key":"density","label":"Adaptive + emergency priority","response":[5.13,4.13,6.32],"p90":11.8,"late":14.8,"finished":60.6,"trip":9.9},{"key":"nco","label":"FEAR-NCO","response":[5.09,4.2,6.1],"p90":13.08,"late":15.4,"finished":60.8,"trip":9.71}],"diffs":[{"a":"emergency","b":"default","response":{"mean":-0.1808,"low":-0.5538,"high":0.2037,"p":0.3614,"pairs":169},"tripByDay":[-0.15,0.19,0.61]},{"a":"density","b":"default","response":{"mean":-0.3407,"low":-1.0646,"high":0.4889,"p":0.4121,"pairs":169},"tripByDay":[-3.5,-3.09,-2.99]},{"a":"nco","b":"default","response":{"mean":-0.3838,"low":-0.8111,"high":0.0669,"p":0.0871,"pairs":169},"tripByDay":[-3.55,-3.36,-3.23]},{"a":"nco","b":"density","response":{"mean":-0.0431,"low":-0.8488,"high":0.6553,"p":0.915,"pairs":169},"tripByDay":[-0.04,-0.27,-0.24]}],"extra":{"1":{"advised":10854,"followedAdvice":5374,"emergencyConflicts":142,"redEntries":85,"untangled":203},"2":{"advised":12602,"followedAdvice":6263,"emergencyConflicts":195,"redEntries":111,"untangled":190},"3":{"advised":10136,"followedAdvice":5085,"emergencyConflicts":15,"redEntries":107,"untangled":224}}},"found":[["With several emergencies, FEAR-NCO is as punctual as the best simple rules and holds up other traffic less.","On SUMO in normal traffic, 15.5% of calls were late, the same as \"most urgent first, 2 junctions ahead\". Cars lost 107 s per trip instead of 116 s. In heavy traffic the picture is the same: no clear difference in late calls, 168 s instead of 178 s per car."],["It costs other traffic about half as much.","The extra delay that ten emergencies cause falls from 15 to 16 s per car under the simple rules to 7.5 s, in normal traffic."],["The simple rules can be gentle or punctual, not both.","Turning lights green only 1 junction ahead costs cars even less than FEAR-NCO, but then about twice as many calls are late in normal traffic."],["Planning routes and lights together matters most.","Without it, 41% of calls were late in heavy traffic instead of 26%. Advice to drivers also seems to help (33.5% late without it, p = 0.06), more so the more drivers follow it."],["On the Ghaziabad map, adaptive lights are what helps.","With adaptive lights, with or without FEAR-NCO, other people's trips took about a quarter less time than with fixed timings (9.7 to 9.9 min instead of 13.1) and more of them got through. FEAR-NCO was slightly ahead for other traffic on each of the three days."],["For response times in Ghaziabad, no method is proven better yet.","All averages lie between 5.1 and 5.5 minutes, and the differences are within chance, also between FEAR-NCO and plain adaptive lights (p = 0.92). Only 42 junctions on that map have lights, which limits what any signal method can do."]],"limits":["Everything here is simulated. There are no measured traffic counts or real response times for Ghaziabad behind it.","The SUMO study uses a 5 \u00d7 5 grid where every junction has lights. That suits methods that work through traffic lights; a real city has far fewer.","Four parts of FEAR-NCO did not earn their place: giving back lost green showed no benefit, and counting the queues left behind, holding back cars and sticking to a late decision each made other traffic slower without clearly fewer late calls. A simpler version is the next step.","With 8 vehicles going to one place, FEAR-NCO had no fewer late calls than the simple rules. Its advantage there is only in the delay of other traffic.","The study reports many comparisons. About 1 in 20 looks significant by luck alone, so only the clear ones (p below 0.01) should be relied on.","The simple rules it is compared with are the usual ones, written for this study. The methods of other published papers were not re-run."]};
+const MODES = Object.keys(R.modes);
+const SLOT = {}; ["default", "emergency", "density", "nco"].forEach((m, i) => SLOT[m] = `var(--series-${i + 1})`);
+[["fear", 1], ["sumo", 2]].forEach(([e, i]) => SLOT[e] = `var(--engine-${i})`);
+const col = m => SLOT[m] || "var(--series-1)";
+const label = m => R.modes[m].label;
+const DAY0 = 5 * 3600;
+const el = (tag, attrs = {}, parent) => { const e = document.createElement(tag); for (const k in attrs) { if (k === "text") e.textContent = attrs[k]; else e.setAttribute(k, attrs[k]); } if (parent) parent.appendChild(e); return e; };
+const NS = "http://www.w3.org/2000/svg";
+const sv = (tag, attrs = {}, parent) => { const e = document.createElementNS(NS, tag); for (const k in attrs) { if (k === "text") e.textContent = attrs[k]; else e.setAttribute(k, attrs[k]); } if (parent) parent.appendChild(e); return e; };
+const clock = t => { const s = Math.round(DAY0 + t); return String(Math.floor(s / 3600) % 24).padStart(2, "0") + ":" + String(Math.floor(s % 3600 / 60)).padStart(2, "0"); };
+const fmt = (v, d = 1) => v == null || Number.isNaN(v) ? "–" : Number(v).toLocaleString(undefined, { maximumFractionDigits: d, minimumFractionDigits: 0 });
+// The best figure in a row as shown, or null when every mode shows the same.
+function bestOf(vals, better = "low", f = fmt) {
+  const ok = vals.filter(v => v != null && !Number.isNaN(v));
+  if (ok.length < 2 || new Set(ok.map(v => f(v))).size === 1) return null;
+  return f((better === "high" ? Math.max : Math.min)(...ok));
+}
+const isBest = (v, best, f = fmt) => best != null && v != null && f(v) === best;
+const get = (o, p) => p.split(".").reduce((a, k) => a == null ? a : a[k], o);
+const tip = document.getElementById("tip");
+
+function niceTicks(max, n = 4) {
+  if (!(max > 0.02)) return [0, 1]; // nothing but zeros at the precision shown
+  const raw = max / n, mag = Math.pow(10, Math.floor(Math.log10(raw)));
+  const step = [1, 2, 2.5, 5, 10].map(s => s * mag).find(s => s >= raw);
+  const out = []; for (let v = 0; v <= max + step * 0.001; v += step) out.push(+v.toFixed(10));
+  if (out[out.length - 1] < max) out.push(out[out.length - 1] + step);
+  return out;
+}
+const tickFmt = v => Math.abs(v) >= 10000 ? (v / 1000).toLocaleString() + "K" : v.toLocaleString();
+
+function card(parentId, title, note) {
+  const c = el("div", { class: "card" }, document.getElementById(parentId));
+  el("h3", { text: title }, c);
+  if (note) el("p", { class: "note", text: note }, c);
+  return c;
+}
+function withTable(c, chartEl, headers, rows) {
+  const tools = el("div", { class: "tools" }, c);
+  const b = el("button", { class: "tv", type: "button", text: "Table" }, tools);
+  const wrap = el("div", { class: "table-wrap hidden" }, c);
+  const t = el("table", {}, wrap); const tr = el("tr", {}, el("thead", {}, t));
+  headers.forEach(h => el("th", { text: h }, tr));
+  const tb = el("tbody", {}, t);
+  rows.forEach(r => { const row = el("tr", {}, tb); r.forEach(v => el("td", { text: v }, row)); });
+  b.addEventListener("click", () => { const show = wrap.classList.contains("hidden"); wrap.classList.toggle("hidden", !show); chartEl.classList.toggle("hidden", show); b.textContent = show ? "Chart" : "Table"; });
+}
+function showTip(evt, title, rows) {
+  tip.replaceChildren(); el("div", { class: "t", text: title }, tip);
+  rows.forEach(([color, value, name]) => { const r = el("div", { class: "r" }, tip); const k = el("span", { class: "key-line" }, r); k.style.background = color; el("b", { text: value }, r); el("span", { text: name }, r); });
+  tip.classList.remove("hidden");
+  const x = evt.clientX + 14, y = evt.clientY + 14, w = tip.offsetWidth, h = tip.offsetHeight;
+  tip.style.left = (x + w > innerWidth - 8 ? evt.clientX - w - 14 : x) + "px";
+  tip.style.top = (y + h > innerHeight - 8 ? evt.clientY - h - 14 : y) + "px";
+}
+const hideTip = () => tip.classList.add("hidden");
+
+// Horizontal bars, one per mode.
+function barCard(parentId, title, unit, better, values, note, valueFmt) {
+  const c = card(parentId, title, note || (better === "high" ? "Higher is better." : null));
+  const ms = MODES.filter(m => values[m] != null);
+  if (!ms.length) { el("p", { class: "note", text: "No data." }, c); return; }
+  const f = valueFmt || (v => fmt(v) + (unit ? " " + unit : ""));
+  const best = bestOf(ms.map(m => values[m]), better, f);
+  const W = 440, rowH = 30, left = 176, right = 96, H = ms.length * rowH + 6;
+  const svg = sv("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": title }, c);
+  const max = Math.max(...ms.map(m => values[m]), 1e-9);
+  const scale = v => (W - left - right) * v / max;
+  sv("line", { x1: left, x2: left, y1: 0, y2: H - 4, class: "baseline" }, svg);
+  ms.forEach((m, i) => {
+    const y = i * rowH + 4, w = Math.max(1, scale(values[m]));
+    const g = sv("g", { class: "bar-row", tabindex: 0 }, svg);
+    sv("rect", { x: 0, y: y - 2, width: W, height: rowH, fill: "transparent" }, g);
+    sv("text", { x: left - 10, y: y + 15, "text-anchor": "end", text: label(m).length > 30 ? label(m).slice(0, 29) + "…" : label(m) }, g);
+    const r = Math.min(4, w / 2);
+    sv("path", { class: "bar", fill: col(m), d: `M${left},${y + 3} h${w - r} a${r},${r} 0 0 1 ${r},${r} v${18 - 2 * r} a${r},${r} 0 0 1 -${r},${r} h-${w - r} z` }, g);
+    const t = sv("text", { class: "val", x: left + w + 6, y: y + 16, text: f(values[m]) }, g);
+    if (isBest(values[m], best, f)) sv("tspan", { dx: 6, fill: "var(--good)", "font-weight": 600, text: "✓ best" }, t);
+    const show = e => showTip(e, title, [[col(m), f(values[m]), label(m)]]);
+    g.addEventListener("pointermove", show); g.addEventListener("pointerleave", hideTip);
+    g.addEventListener("focus", () => { const b = g.getBoundingClientRect(); show({ clientX: b.right, clientY: b.top }); }); g.addEventListener("blur", hideTip);
+  });
+  withTable(c, svg, ["Mode", title], ms.map(m => [label(m), f(values[m])]));
+}
+
+// Lines over the day, one per mode, one y-axis.
+// opt.ticks: x positions to label, when xs is not a time of day. opt.dots: mark every point.
+function lineCard(parentId, title, note, xs, seriesByMode, yFmt, xLabelFmt = clock, opt = {}) {
+  const c = card(parentId, title, note);
+  const W = 620, H = 220, L = 46, Rm = 12, T = 8, B = 26;
+  const svg = sv("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": title }, c);
+  const ms = MODES.filter(m => seriesByMode[m]);
+  const ymax = Math.max(1e-9, ...ms.flatMap(m => seriesByMode[m].filter(v => v != null)));
+  const ticks = niceTicks(ymax); const top = ticks[ticks.length - 1];
+  const x0 = xs[0], x1 = xs[xs.length - 1] || 1;
+  const X = x => L + (W - L - Rm) * (x - x0) / Math.max(1e-9, x1 - x0), Y = v => T + (H - T - B) * (1 - v / top);
+  ticks.forEach(v => { sv("line", { x1: L, x2: W - Rm, y1: Y(v), y2: Y(v), class: v === 0 ? "baseline" : "gridline" }, svg); sv("text", { x: L - 6, y: Y(v) + 4, "text-anchor": "end", text: tickFmt(v) }, svg); });
+  const hourStep = (x1 - x0) > 8 * 3600 ? 3 * 3600 : (x1 - x0) > 2 * 3600 ? 3600 : 900;
+  const xTicks = opt.ticks || [];
+  if (!opt.ticks) for (let t = Math.ceil(x0 / hourStep) * hourStep; t <= x1; t += hourStep) xTicks.push(t);
+  for (const t of xTicks) sv("text", { x: X(t), y: H - 6, "text-anchor": "middle", text: xLabelFmt(t) }, svg);
+  ms.forEach(m => {
+    let d = "", pen = false;
+    seriesByMode[m].forEach((v, i) => { if (v == null) { pen = false; return; } d += (pen ? "L" : "M") + X(xs[i]).toFixed(1) + "," + Y(v).toFixed(1); pen = true; });
+    sv("path", { d, fill: "none", stroke: col(m), "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" }, svg);
+    if (opt.dots) seriesByMode[m].forEach((v, i) => { if (v != null) sv("circle", { cx: X(xs[i]), cy: Y(v), r: 4, fill: col(m), stroke: "var(--surface-1)", "stroke-width": 2 }, svg); });
+  });
+  const hair = sv("line", { y1: T, y2: H - B, class: "xhair", visibility: "hidden" }, svg);
+  const dots = ms.map(m => sv("circle", { r: 4, fill: col(m), stroke: "var(--surface-1)", "stroke-width": 2, visibility: "hidden" }, svg));
+  const hit = sv("rect", { x: L, y: T, width: W - L - Rm, height: H - T - B, fill: "transparent", tabindex: 0 }, svg);
+  const at = i => {
+    hair.setAttribute("x1", X(xs[i])); hair.setAttribute("x2", X(xs[i])); hair.setAttribute("visibility", "visible");
+    ms.forEach((m, k) => { const v = seriesByMode[m][i]; dots[k].setAttribute("visibility", v == null ? "hidden" : "visible"); if (v != null) { dots[k].setAttribute("cx", X(xs[i])); dots[k].setAttribute("cy", Y(v)); } });
+    return ms.map(m => [col(m), seriesByMode[m][i] == null ? "–" : yFmt(seriesByMode[m][i]), label(m)]);
+  };
+  let cur = 0;
+  hit.addEventListener("pointermove", e => {
+    const b = svg.getBoundingClientRect(), px = (e.clientX - b.left) / b.width * W;
+    const t = x0 + (px - L) / (W - L - Rm) * (x1 - x0);
+    let i = 0, bd = Infinity; xs.forEach((x, k) => { const d = Math.abs(x - t); if (d < bd) { bd = d; i = k; } });
+    cur = i; showTip(e, xLabelFmt(xs[i]), at(i));
+  });
+  const leave = () => { hideTip(); hair.setAttribute("visibility", "hidden"); dots.forEach(d => d.setAttribute("visibility", "hidden")); };
+  hit.addEventListener("pointerleave", leave); hit.addEventListener("blur", leave);
+  hit.addEventListener("keydown", e => {
+    if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+    cur = Math.max(0, Math.min(xs.length - 1, cur + (e.key === "ArrowRight" ? 1 : -1)));
+    const b = svg.getBoundingClientRect(); showTip({ clientX: b.left + X(xs[cur]) / W * b.width, clientY: b.top }, xLabelFmt(xs[cur]), at(cur)); e.preventDefault();
+  });
+  withTable(c, svg, [opt.ticks ? "Day" : "Time", ...ms.map(label)], xs.map((x, i) => [xLabelFmt(x), ...ms.map(m => seriesByMode[m][i] == null ? "–" : yFmt(seriesByMode[m][i]))]));
+}
+
+function tableCard(parentId, title, note, headers, rows, bestCols) {
+  const c = card(parentId, title, note);
+  const wrap = el("div", { class: "table-wrap" }, c);
+  const t = el("table", {}, wrap); const tr = el("tr", {}, el("thead", {}, t));
+  headers.forEach(h => el("th", { text: h }, tr));
+  const tb = el("tbody", {}, t);
+  rows.forEach(r => { const row = el("tr", {}, tb); r.forEach(v => { const td = el("td", {}, row); if (v && typeof v === "object") { td.textContent = v.text; if (v.best) { td.classList.add("best"); el("span", { class: "best-tag", text: "✓" }, td); } } else td.textContent = v; }); });
+  return c;
+}
+
+
+const pText = p => p == null ? "" : p < 0.001 ? "<0.001" : p.toFixed(p < 0.1 ? 3 : 2);
+const signed = (v, d = 1) => (Math.abs(v) < 0.5 / 10 ** d ? "" : v > 0 ? "+" : "−") + fmt(Math.abs(v), d);
+const hue = k => k === "nco" ? "var(--series-4)" : "var(--series-1)";
+
+// One dot per method with its 95% range.
+function dotCard(parent, title, note, rows, f) {
+  const c = card(parent, title, note);
+  const W = 560, rowH = 27, left = 248, right = 60, H = rows.length * rowH + 26;
+  const svg = sv("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": title, class: "dots" }, c);
+  const ticks = niceTicks(Math.max(...rows.map(r => r.v[2])), 4), low = Math.min(0, ...rows.map(r => r.v[1]));
+  const x = v => left + (W - left - right) * (v - low) / (ticks[ticks.length - 1] - low);
+  ticks.forEach(t => { sv("line", { x1: x(t), x2: x(t), y1: 0, y2: H - 22, class: t ? "gridline" : "baseline" }, svg); sv("text", { x: x(t), y: H - 6, "text-anchor": "middle", text: tickFmt(t) }, svg); });
+  rows.forEach((r, i) => {
+    const y = i * rowH + 14, g = sv("g", { class: "bar-row", tabindex: 0 }, svg);
+    sv("rect", { x: 0, y: y - 13, width: W, height: rowH, fill: "transparent" }, g);
+    sv("text", { x: left - 10, y: y + 4, "text-anchor": "end", text: r.label, ...(r.key === "nco" ? { "font-weight": 700 } : {}) }, g);
+    sv("line", { x1: x(r.v[1]), x2: x(r.v[2]), y1: y, y2: y, stroke: hue(r.key), "stroke-width": 2, "stroke-linecap": "round" }, g);
+    sv("circle", { cx: x(r.v[0]), cy: y, r: 5, fill: hue(r.key), stroke: "var(--surface-1)", "stroke-width": 2 }, g);
+    sv("text", { class: "val", x: x(r.v[2]) + 7, y: y + 4, text: f(r.v[0]) }, g);
+    const show = e => showTip(e, r.label, [[hue(r.key), f(r.v[0]), "average"], ["transparent", `${f(r.v[1])} to ${f(r.v[2])}`, "95% range"]]);
+    g.addEventListener("pointermove", show); g.addEventListener("pointerleave", hideTip);
+    g.addEventListener("focus", () => { const b = g.getBoundingClientRect(); show({ clientX: b.right, clientY: b.top }); }); g.addEventListener("blur", hideTip);
+  });
+  withTable(c, svg, ["", title, "95% range"], rows.map(r => [r.label, f(r.v[0]), `${f(r.v[1])} to ${f(r.v[2])}`]));
+}
+const list = (id, items) => items.forEach(t => el("li", { text: t }, document.getElementById(id)));
+
+const found = document.getElementById("found"), ul = el("ul", { class: "prose" }, found);
+R.found.forEach(([b, t]) => { const li = el("li", {}, ul); el("b", { text: b + " " }, li); li.append(t); });
+
+document.getElementById("sumonote").textContent = `Signals on a 5 × 5 grid of junctions in SUMO, 10 emergencies close together, ${R.sumo[0].runs} runs per method on traffic no tuning had used. A call counts as late when it misses its deadline, which is stricter for more urgent calls.`;
+R.sumo.forEach((s, i) => {
+  const box = el("div", { class: "grid wide", id: "sumo" + i }, document.getElementById("sumo"));
+  box.style.marginBottom = "18px";
+  dotCard(box.id, `Emergencies that arrive late: ${s.name.toLowerCase()}`, "Lower is better.", s.rows.map(r => ({ ...r, v: r.late })), v => fmt(v) + "%");
+  dotCard(box.id, `Delay per car: ${s.name.toLowerCase()}`, "Lower is better. Everyone else's lost time, in seconds per trip.", s.rows.map(r => ({ ...r, v: r.delay })), v => fmt(v, 0) + " s");
+  const c = tableCard(box.id, `FEAR-NCO minus each method: ${s.name.toLowerCase()}`, "Run by run on the same traffic and emergencies. Minus is better for FEAR-NCO.", ["", "Late calls, points", "p", "Delay per car, s", "p"],
+    s.rows.filter(r => r.key !== "nco").map(r => [r.label, { text: signed(r.diff.late[0]), best: r.p.late < 0.05 && r.diff.late[0] < 0 }, pText(r.p.late), { text: signed(r.diff.delay[0]), best: r.p.delay < 0.05 && r.diff.delay[0] < 0 }, pText(r.p.delay)]));
+  c.style.gridColumn = "1 / -1";
+});
+
+tableCard("parts", "With one part switched off", "Late calls and the extra delay per car that the emergencies cause.", ["", "Late", "p", "Extra delay", "p"],
+  R.parts.map(r => [r.label, fmt(r.late[0]) + "%", r.p ? pText(r.p[0]) : "", fmt(r.extra[0]) + " s", r.p ? pText(r.p[1]) : ""]));
+dotCard("parts", "Late calls, by how many drivers follow the advice", "Nobody is made to turn off: drivers are asked, and each decides. Lower is better.", R.comply.map(r => ({ ...r, key: "", v: r.late })), v => fmt(v) + "%");
+
+const G = R.ghaziabad;
+if (!G) document.getElementById("ghnote").textContent = "These runs have not finished yet.";
+else {
+  document.getElementById("ghnote").textContent = `FEAR's own engine, the real street map, ${G.days} simulated morning rushes with 60 emergencies an hour, as on the day of a disaster. All setups answered the same ${G.calls} calls.`;
+  const name = Object.fromEntries(G.rows.map(r => [r.key, r.label]));
+  dotCard("gh", "Average response time", "From the call until the vehicle is there. Lower is better.", G.rows.map(r => ({ ...r, v: r.response })), v => fmt(v, 2) + " min");
+  tableCard("gh", "Emergencies and everyone else", `Trip time: the ${G.trips.toLocaleString()} trips that finished under every setup.`, ["", "1 in 10 waits over", "Late calls", "Trip time", "Trips finished"],
+    (() => { const best = (k, b, f) => { const v = G.rows.map(r => r[k]), t = bestOf(v, b, f); return x => ({ text: f(x), best: isBest(x, t, f) }); };
+      const a = best("p90", "low", v => fmt(v, 1) + " min"), l = best("late", "low", v => fmt(v) + "%"), t = best("trip", "low", v => fmt(v, 1) + " min"), d = best("finished", "high", v => fmt(v, 0) + "%");
+      return G.rows.map(r => [r.label, a(r.p90), l(r.late), t(r.trip), d(r.finished)]); })());
+  const rows = G.diffs.map(d => [`${name[d.a]} minus ${name[d.b]}`, { text: signed(d.response.mean * 60, 0) + " s", best: d.response.p < 0.05 && d.response.mean < 0 },
+    `${signed(d.response.low * 60, 0)} to ${signed(d.response.high * 60, 0)} s`, pText(d.response.p), d.tripByDay.map(v => signed(v, 1)).join(" / ") + " min"]);
+  tableCard("gh", "Call by call", "Minus is faster. The last column is other people's trip time, for each simulated day.", ["", "Response", "95% range", "p", "Others' trips"], rows).style.gridColumn = "1 / -1";
+}
+list("limits", R.limits);
+</script>
+</body>
+</html>

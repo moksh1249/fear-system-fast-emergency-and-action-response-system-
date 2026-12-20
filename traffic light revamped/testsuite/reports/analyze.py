@@ -21,9 +21,13 @@ import gzip
 import json
 import math
 import os
+import re
 import sys
 from array import array
 from collections import Counter, defaultdict
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import significance  # noqa: E402
 
 DAY_START = 5 * 3600
 
@@ -40,7 +44,11 @@ DEFINITIONS = {
     "Standoffs untangled": "Vehicles the engine moved on along their own route, past the next junction, because they were stuck "
                            "in a standoff nobody could get out of: drivers waiting for each other in a circle for 2 minutes, "
                            "or the head of a queue that had not moved for 5 minutes with no red light. Real drivers would "
-                           "reverse or squeeze past.",
+                           "reverse or squeeze past. SUMO does the same after 5 minutes (it calls it teleporting).",
+    "Same trips": "Trips that arrived in every mode. Comparing only these is fair: a mode that lets more trips finish also finishes harder ones.",
+    "95% range": "Where the real average difference most likely lies, from resampling the day's half hours (trips) or calls (emergencies).",
+    "p": "The chance of seeing a difference this big if the two modes were really the same. Below 0.05 is usually called significant. "
+         "With many comparisons, about 1 in 20 falls below 0.05 by luck alone.",
 }
 
 
@@ -120,13 +128,14 @@ def load_heat(mode_dir):
 
 
 class MapNames:
-    """Road names and where every road is, from the run's copy of the map (one
-    folder up for a day of a several-day run)."""
+    """Road names and where every road is, from the run's copy of the map (in a
+    folder above for a day of a several-day run, or a run on both engines)."""
 
     def __init__(self, run_dir):
-        map_path = os.path.join(run_dir, "map_data.json")
-        if not os.path.exists(map_path):
-            map_path = os.path.join(os.path.dirname(os.path.abspath(run_dir)), "map_data.json")
+        folder = os.path.abspath(run_dir)
+        while not os.path.exists(os.path.join(folder, "map_data.json")) and os.path.dirname(folder) != folder:
+            folder = os.path.dirname(folder)
+        map_path = os.path.join(folder, "map_data.json")
         with open(map_path, encoding="utf-8") as f:
             m = json.load(f)
         self.nodes = m["nodes"]
@@ -284,7 +293,8 @@ def summarize_mode(all_trips, series, summary, sim_seconds):
         "byHour": by_hour,
         "emergency": emergency,
         "series": series,
-        "engine": {k: summary.get(k) for k in ("wallSeconds", "redEntries", "overtakes", "laneChanges", "simSeconds", "untangled")},
+        "engine": {k: summary.get(k) for k in ("wallSeconds", "redEntries", "overtakes", "laneChanges", "simSeconds", "untangled",
+                                                    "advised", "followedAdvice", "emergencyConflicts")},
     }
 
 
@@ -309,10 +319,20 @@ def get(d, path):
     return d
 
 
+def run_name(folder):
+    """The run's name, with the engine's and the day's folder where there are any: "<run>/sumo/day-001"."""
+    folder = os.path.abspath(folder)
+    parts = [os.path.basename(folder)]
+    while re.fullmatch(r"day-\d+|sumo", parts[0]):
+        folder = os.path.dirname(folder)
+        parts.insert(0, os.path.basename(folder))
+    return "/".join(parts)
+
+
 def analyze(run_dir, modes, labels, settings, demand, started, finished, wall_sec, failed=(), day=None):
     names = MapNames(run_dir)
     sim_seconds = settings["simulatedHours"] * 3600
-    per_mode, done_ids = {}, {}
+    per_mode, took, called = {}, {}, {}
     for m in modes:
         d = os.path.join(run_dir, m)
         trips = read_trips(os.path.join(d, "trips.csv"))
@@ -323,12 +343,13 @@ def analyze(run_dir, modes, labels, settings, demand, started, finished, wall_se
         res["label"] = labels[m]
         res["bottlenecks"] = bottlenecks(d, names)
         per_mode[m] = res
-        done_ids[m] = {t["id"]: t["arrive"] - t["depart"] for t in trips if t["status"] == "done" and t["purpose"] != "emergency"}
+        took[m], called[m] = significance.Trips(trips), significance.calls(trips, sim_seconds)
+        del trips
 
     # The same trips, arrived in every mode: a like-for-like comparison.
-    common = set.intersection(*(set(v) for v in done_ids.values())) if done_ids else set()
-    paired = {"trips": len(common),
-              "avgTripMin": {m: r1(mean([done_ids[m][i] for i in common]) / 60) if common else None for m in modes}}
+    sure = significance.compare(took, called, modes)
+    same = sure["sameTrips"]
+    paired = {"trips": same["trips"], "avgTripMin": {m: same["modes"][m]["tripMin"] if m in same["modes"] else None for m in modes}}
 
     best = {}
     for path, label, unit, better in KEY_METRICS:
@@ -338,7 +359,7 @@ def analyze(run_dir, modes, labels, settings, demand, started, finished, wall_se
             best[path] = {"label": label, "unit": unit, "better": better, "best": pick, "values": vals}
 
     return {
-        "testRun": {"id": os.path.basename(os.path.normpath(run_dir)), "day": day,
+        "testRun": {"id": run_name(run_dir), "day": day,
                     "startedAt": started.isoformat(timespec="seconds"), "finishedAt": finished.isoformat(timespec="seconds"),
                     "wallMinutes": round(wall_sec / 60, 1), "failedModes": list(failed)},
         "settings": settings,
@@ -347,6 +368,7 @@ def analyze(run_dir, modes, labels, settings, demand, started, finished, wall_se
         "definitions": DEFINITIONS,
         "modes": per_mode,
         "pairedComparison": paired,
+        "significance": sure,
         "best": best,
     }
 

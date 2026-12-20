@@ -1,0 +1,18 @@
+{
+ "found": [
+  ["With several emergencies, FEAR-NCO is as punctual as the best simple rules and holds up other traffic less.", "On SUMO in normal traffic, 15.5% of calls were late, the same as \"most urgent first, 2 junctions ahead\". Cars lost 107 s per trip instead of 116 s. In heavy traffic the picture is the same: no clear difference in late calls, 168 s instead of 178 s per car."],
+  ["It costs other traffic about half as much.", "The extra delay that ten emergencies cause falls from 15 to 16 s per car under the simple rules to 7.5 s, in normal traffic."],
+  ["The simple rules can be gentle or punctual, not both.", "Turning lights green only 1 junction ahead costs cars even less than FEAR-NCO, but then about twice as many calls are late in normal traffic."],
+  ["Planning routes and lights together matters most.", "Without it, 41% of calls were late in heavy traffic instead of 26%. Advice to drivers also seems to help (33.5% late without it, p = 0.06), more so the more drivers follow it."],
+  ["On the Ghaziabad map, adaptive lights are what helps.", "With adaptive lights, with or without FEAR-NCO, other people's trips took about a quarter less time than with fixed timings (9.7 to 9.9 min instead of 13.1) and more of them got through. FEAR-NCO was slightly ahead for other traffic on each of the three days."],
+  ["For response times in Ghaziabad, no method is proven better yet.", "All averages lie between 5.1 and 5.5 minutes, and the differences are within chance, also between FEAR-NCO and plain adaptive lights (p = 0.92). Only 42 junctions on that map have lights, which limits what any signal method can do."]
+ ],
+ "limits": [
+  "Everything here is simulated. There are no measured traffic counts or real response times for Ghaziabad behind it.",
+  "The SUMO study uses a 5 × 5 grid where every junction has lights. That suits methods that work through traffic lights; a real city has far fewer.",
+  "Four parts of FEAR-NCO did not earn their place: giving back lost green showed no benefit, and counting the queues left behind, holding back cars and sticking to a late decision each made other traffic slower without clearly fewer late calls. A simpler version is the next step.",
+  "With 8 vehicles going to one place, FEAR-NCO had no fewer late calls than the simple rules. Its advantage there is only in the delay of other traffic.",
+  "The study reports many comparisons. About 1 in 20 looks significant by luck alone, so only the clear ones (p below 0.01) should be relied on.",
+  "The simple rules it is compared with are the usual ones, written for this study. The methods of other published papers were not re-run."
+ ]
+}

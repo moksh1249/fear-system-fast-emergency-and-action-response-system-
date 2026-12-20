@@ -19,6 +19,7 @@ long ones about every 60 m so that a trip can start or end close to its place.
 import json
 import math
 import os
+import re
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
@@ -27,11 +28,12 @@ from xml.sax.saxutils import quoteattr
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PROJECT = os.path.dirname(os.path.dirname(HERE))
-for folder in (os.path.join(PROJECT, "backend"), os.path.join(PROJECT, "backend", "tools", "traffic")):
+for folder in (HERE, os.path.join(PROJECT, "backend"), os.path.join(PROJECT, "backend", "tools", "traffic")):
     if folder not in sys.path:
         sys.path.insert(0, folder)
 
 from fear_backend.maps.signals import lamp_color  # noqa: E402  (the engine's fixed timings, in Python)
+from sumo_home import binary, sumo_home  # noqa: E402,F401
 from generate_vehicles import isRoutableHighway, strongly_connected_components  # noqa: E402
 
 PIECE_M = 60.0         # long roads are cut about this often
@@ -41,22 +43,6 @@ QUEUE_M = 120.0        # a queue counts as waiting for a light up to this far ba
 RANK = {"motorway": 6, "trunk": 5, "primary": 4, "secondary": 3, "tertiary": 2}
 FALLBACK_KMH = {"motorway": 90, "trunk": 60, "primary": 60, "secondary": 60, "tertiary": 60, "unclassified": 60, "motorway_link": 45,
                 "trunk_link": 30, "primary_link": 30, "secondary_link": 30, "tertiary_link": 30, "residential": 35, "living_street": 27, "service": 35}
-
-
-def sumo_home():
-    """Where SUMO is installed, or None."""
-    places = [os.environ.get("SUMO_HOME"), r"C:\Program Files (x86)\SUMO", r"C:\Program Files\SUMO", "/usr/share/sumo", "/usr/local/share/sumo", "/opt/sumo"]
-    for p in places:
-        if p and os.path.isdir(os.path.join(p, "tools", "traci")) and binary("sumo", p):
-            return p
-    return None
-
-
-def binary(name, home):
-    """SUMO's own program `name`, from its folder or (on Linux) from PATH."""
-    import shutil
-    path = os.path.join(home, "bin", name + (".exe" if os.name == "nt" else ""))
-    return path if os.path.exists(path) else shutil.which(name)
 
 
 def positive(text):
@@ -142,6 +128,35 @@ def timetable(signal, node_id, groups, ways):
                                         for mv in ("through", "right")}}
 
 
+def approaches(edges, into, goals):
+    """{edge: [junction, road it is reached by, metres from this edge's end to it]}
+    for the edges within QUEUE_M before a junction in `goals`."""
+    out = {}
+    for e, v in edges.items():
+        if v["to"] not in goals:
+            continue
+        here, dist = e, 0.0
+        while here and here not in out and dist < QUEUE_M:
+            out[here] = [v["to"], v["way"], round(dist, 1)]
+            dist += edges[here]["length"]
+            start = edges[here]["from"]
+            back = [a for a in into[here] if a.lstrip("-") != here.lstrip("-") and edges[a]["way"] == edges[here]["way"]]
+            here = back[0] if len(back) == 1 and start not in goals else None
+    return out
+
+
+def keep_overtaking_to_minor_roads(net_path, edges):
+    """Only minor two-way roads let drivers use the oncoming side to overtake."""
+    edge = None
+    with open(net_path, encoding="utf-8") as f, open(net_path + ".tmp", "w", encoding="utf-8") as out:
+        for line in f:
+            found = re.match(r'\s*<edge id="([^"]+)"', line)
+            edge = found[1] if found else edge
+            if "<neigh" not in line or edges.get(edge, {}).get("rank", 9) <= 1:
+                out.write(line)
+    os.replace(net_path + ".tmp", net_path)
+
+
 def build(map_path, out_dir):
     home = sumo_home()
     if not home:
@@ -197,15 +212,13 @@ def build(map_path, out_dir):
         raise SystemExit("converting the map for SUMO failed: " + (r.stderr.strip() or r.stdout.strip())[-400:])
     for ext in (".nod.xml", ".edg.xml"):
         os.remove(plain + ext)
+    keep_overtaking_to_minor_roads(net_path, edges)
 
     # What netconvert made of it: final lengths, the turns, and the lights' links.
     links, nxt = defaultdict(list), defaultdict(list)
-    crossing = {}
     for _, x in ET.iterparse(net_path):
         if x.tag == "edge" and x.get("id") in edges:
             edges[x.get("id")]["length"] = round(max(float(l.get("length")) for l in x.iter("lane")), 2)
-        elif x.tag == "edge" and x.get("function") == "internal":
-            crossing[x.get("id")] = max(float(l.get("length")) for l in x.iter("lane"))
         elif x.tag == "connection" and not x.get("from").startswith(":"):
             a, b = x.get("from"), x.get("to")
             if b not in nxt[a]:
@@ -231,22 +244,13 @@ def build(map_path, out_dir):
                      "links": [[ways.index(edges[a]["way"]), "right" if d in ("r", "R", "t") else "through"] for _, a, _, d in table],
                      "table": timetable(nodes[node_id]["signal"], node_id, groups, ways)}
 
-    # The road leading up to each light: which light and approach a vehicle on it waits for, and how far off.
+    # What each road leads up to within QUEUE_M: a junction to queue for, and the light there.
     into = defaultdict(list)
-    for a, bs in nxt.items():
-        for b in bs:
-            if edges[a]["way"] == edges[b]["way"] and edges[a]["to"] not in lights:
-                into[b].append(a)
-    ahead = {}
-    for e, v in edges.items():
-        if v["to"] not in lights:
-            continue
-        here, dist = e, 0.0
-        while here and here not in ahead and dist < QUEUE_M:
-            ahead[here] = [v["to"], v["way"], round(dist, 1)]
-            dist += edges[here]["length"]
-            back = [a for a in into[here] if edges[a]["to"] == edges[here]["from"] and a.lstrip("-") != here.lstrip("-")]
-            here = back[0] if len(back) == 1 else None
+    for x, bs in nxt.items():
+        for y in bs:
+            into[y].append(x)
+    crossings = {number[g] for g in members if g in number}
+    ahead, near = approaches(edges, into, set(lights)), approaches(edges, into, crossings)
 
     # Trips start and end only where every other place can be reached from and back.
     whole = max(strongly_connected_components(set(edges), nxt), key=len)
@@ -257,7 +261,7 @@ def build(map_path, out_dir):
 
     data = {"edges": edges, "next": nxt, "at": {n: number[k] for n, k in at.items() if k in number},
             "junctions": {j: {"group": k if k in members else None, "xy": [round(c, 1) for c in centre(k)]} for k, j in number.items()},
-            "lights": lights, "ahead": ahead, "ways": [r["id"] for r in roads]}
+            "lights": lights, "ahead": ahead, "near": near, "ways": [r["id"] for r in roads]}
     with open(os.path.join(out_dir, "net.json"), "w", encoding="utf-8") as f:
         json.dump(data, f, separators=(",", ":"))
     return data

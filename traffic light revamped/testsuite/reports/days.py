@@ -19,6 +19,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import analyze  # noqa: E402
 import dashboard  # noqa: E402
+import significance  # noqa: E402
 
 # 97.5% points of Student's t by degrees of freedom; 1.96 in the limit.
 T975 = [None, 12.71, 4.30, 3.18, 2.78, 2.57, 2.45, 2.36, 2.31, 2.26, 2.23, 2.20, 2.18, 2.16, 2.14, 2.13, 2.12, 2.11,
@@ -38,7 +39,13 @@ def spread(v):
 
 
 def finished_days(run_dir):
-    """[(number, that day's results)] for every day that was completed."""
+    """[(number, that day's results)] for every day that was completed. A day that was
+    stopped half way would spoil the averages, so it only counts when there is no other."""
+    days = saved_days(run_dir)
+    return [d for d in days if not d[1]["settings"].get("stoppedEarly")] or days
+
+
+def saved_days(run_dir):
     out = []
     for name in sorted(os.listdir(run_dir)):
         m = re.fullmatch(r"day-(\d+)", name)
@@ -60,6 +67,7 @@ def average(lists):
 
 def combine(run_dir, settings):
     days = finished_days(run_dir)
+    stopped = [(n, r["settings"]["day"]) for n, r in saved_days(run_dir) if r["settings"].get("stoppedEarly")]
     modes = [m for m in settings["modes"] if any(m in r["modes"] for _, r in days)]
     per_day = []
     for n, r in days:
@@ -116,12 +124,15 @@ def combine(run_dir, settings):
                     "failedModes": sorted({m for d in per_day for m in d["failedModes"]})},
         "settings": settings,
         "days": per_day,
+        "stoppedDay": {"day": stopped[-1][0], "hours": stopped[-1][1]} if stopped else None,  # left out of the averages
         # Averages over the days, named as in a single day's results.
         "modes": {m: {"label": next(r["modes"][m]["label"] for _, r in days if m in r["modes"]),
                       "avgTripMin": val("avgTripMin", m),
                       "emergency": {"avgResponseMin": val("emergency.avgResponseMin", m)}} for m in modes},
         "metrics": metrics,
         "typicalDay": typical,
+        # Every day's emergency calls together, call by call.
+        "emergencyCalls": significance.pool_calls([r["significance"] for _, r in days if "significance" in r], modes),
         "definitions": {
             **{k: analyze.DEFINITIONS[k] for k in ("Trip time", "Delay", "Congestion time", "Red-light wait", "Wait to leave",
                                                    "Vehicle-hours lost", "Response time")},
@@ -152,6 +163,8 @@ BODY = r"""
 <p class="sub" id="diffnote"></p>
 <div class="card table-wrap"><table class="scoreboard" id="differences"></table></div>
 
+<div class="grid wide" id="calls" style="margin-top:18px"></div>
+
 <h2>Day by day</h2>
 <p class="sub">Every day has its own random seed: other people, trips and emergencies. Within a day, all modes get the same ones.</p>
 <div class="grid wide" id="daily"></div>
@@ -177,11 +190,15 @@ const days = n => n === 1 ? "1 day" : n + " days";
 document.getElementById("title").textContent = `${days(N)} of traffic, from ${tr.startedAt.replace("T", " ")}`;
 document.getElementById("subtitle").textContent = `Simulated ${st.day} on ${N === 1 ? "one day" : "each of " + days(N)}${N < st.days ? ` (of ${st.days} planned)` : ""}, under each signal-control mode.`;
 const sets = document.getElementById("settings");
-[["Trips a day", st.tripsPerDay ? st.tripsPerDay.toLocaleString() : "enough for the peak"],
+[["Engine", { fear: "FEAR", sumo: "SUMO" }[st.engine] || "FEAR"], ["Trips a day", st.tripsPerDay ? st.tripsPerDay.toLocaleString() : "enough for the peak"],
  ["Most on the road", st.maxVehicles ? st.maxVehicles.toLocaleString() : "no limit"], ["Area", st.city],
  ["Days", N < st.days ? `${N} of ${st.days}` : N], ["Computer time", tr.wallMinutes < 90 ? fmt(tr.wallMinutes, 0) + " min" : fmt(tr.wallMinutes / 60) + " h"]]
   .forEach(([k, v]) => { const s = el("span", { class: "chip" }, sets); s.append(k + " "); el("b", { text: String(v) }, s); });
-if (tr.failedModes.length) el("div", { class: "failed", text: "On some days the engine failed in: " + tr.failedModes.join(", ") + ". Those days are left out of that mode's averages." }, document.getElementById("failed"));
+if (R.stoppedDay) {
+  const p = el("p", { class: "failed", text: DAYS.some(d => d.day === R.stoppedDay.day) ? `The run was stopped during day ${R.stoppedDay.day}: the figures cover only ${R.stoppedDay.hours} of it. ` : `The run was stopped during day ${R.stoppedDay.day}. Its results, for ${R.stoppedDay.hours}, are not part of the averages. ` }, document.getElementById("failed"));
+  el("a", { href: `day-${String(R.stoppedDay.day).padStart(3, "0")}/dashboard.html`, text: "Open that day" }, p);
+}
+if (tr.failedModes.length) el("div", { class: "failed", text: "On some days the simulation failed in: " + tr.failedModes.join(", ") + ". Those days are left out of that mode's averages." }, document.getElementById("failed"));
 const modeKey = (m, parent) => { const k = el("span", { class: "key-box" }, parent); k.style.background = col(m); parent.append(label(m)); };
 MODES.forEach(m => modeKey(m, el("span", { class: "chip" }, document.getElementById("legend"))));
 const head = (t, names) => { const r = el("tr", {}, el("thead", {}, t)); el("th", { text: "Measure" }, r); names.forEach(m => modeKey(m, el("th", {}, r))); return el("tbody", {}, t); };
@@ -229,6 +246,14 @@ document.getElementById("avgnote").textContent = N > 1
       });
     });
   }
+}
+
+// ---- emergency calls of all days ----
+if ((R.emergencyCalls || []).length) {
+  const s = (v, d = 2) => v == null ? "–" : (v > 0 ? "+" : v < 0 ? "−" : "") + fmt(Math.abs(v), d);
+  tableCard("calls", "Emergency response, call by call", `All days together: the same ${R.emergencyCalls[0].pairs.toLocaleString()} calls under both modes, in minutes. p is the chance of a difference this big if the two were really the same.`,
+    ["", "Difference", "95% range", "p", ""], R.emergencyCalls.map(c => [`${label(c.mode)} minus ${label(c.against)}`, s(c.mean), c.low == null ? "–" : `${s(c.low)} to ${s(c.high)}`,
+      c.p == null ? "too few" : c.p < 0.001 ? "<0.001" : c.p.toFixed(3), c.p == null ? "too few to say" : c.p >= 0.05 ? "not clear" : { text: c.mean < 0 ? "faster" : "slower", best: c.mean < 0 }]));
 }
 
 // ---- day by day ----

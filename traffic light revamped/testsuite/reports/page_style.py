@@ -4,11 +4,14 @@ neo-brutalist style (front-end/css/style.css) - cream page, thick ink borders,
 hard offset shadows, Space Grotesk - with chart colours that pass the
 colour-blindness and contrast checks on both the light and the dark page.
 
-Mode colours (the project's own blue, orange and green):
-  light page  #4361ee  #f77f00  #06a77d   (orange is under 3:1 on white, so
+Mode colours (the project's own blue, orange and green, and magenta for
+FEAR-NCO):
+  light page  #4361ee  #f77f00  #06a77d  #b5179e   (orange is under 3:1 on white, so
                                            every chart also has a table view
                                            and a legend)
-  dark page   #6b83f2  #e8730a  #05a87d   (checked against #1a1a2e)
+  dark page   #6b83f2  #e8730a  #05a87d  #d04fc0   (checked against #1a1a2e)
+Colours of the two engines, where those are what is compared:
+  light page  #7209b7  #a67c00      dark page  #b56cf0  #b08a00
 """
 
 FONT_LINKS = """<link rel="preconnect" href="https://fonts.googleapis.com">
@@ -33,7 +36,8 @@ CSS = r"""
   --page: #f5f0e8; --band: #faf3e0; --surface-1: #ffffff; --ink: #1a1a2e; --shadow: #1a1a2e;
   --text-primary: #1a1a2e; --text-secondary: #5f5870; --grid: #e6dfd2; --axis: #1a1a2e;
   --accent: #4361ee; --highlight: #ffd166; --good: #0a7a50; --danger: #ef476f; --road: #d8d0c2;
-  --series-1: #4361ee; --series-2: #f77f00; --series-3: #06a77d;
+  --series-1: #4361ee; --series-2: #f77f00; --series-3: #06a77d; --series-4: #b5179e;
+  --engine-1: #7209b7; --engine-2: #a67c00;
 }
 @media (prefers-color-scheme: dark) {
   :root:where(:not([data-theme="light"])) .viz-root {
@@ -41,7 +45,7 @@ CSS = r"""
     --page: #10101f; --band: #1a1a2e; --surface-1: #1a1a2e; --ink: #f5f0e8; --shadow: #000000;
     --text-primary: #f5f0e8; --text-secondary: #b4adbf; --grid: #2e2e4a; --axis: #b4adbf;
     --accent: #6b83f2; --highlight: #ffd166; --good: #3ddc97; --danger: #ef476f; --road: #34344f;
-    --series-1: #6b83f2; --series-2: #e8730a; --series-3: #05a87d;
+    --series-1: #6b83f2; --series-2: #e8730a; --series-3: #05a87d; --series-4: #d04fc0; --engine-1: #b56cf0; --engine-2: #b08a00;
   }
 }
 :root[data-theme="dark"] .viz-root {
@@ -49,7 +53,7 @@ CSS = r"""
   --page: #10101f; --band: #1a1a2e; --surface-1: #1a1a2e; --ink: #f5f0e8; --shadow: #000000;
   --text-primary: #f5f0e8; --text-secondary: #b4adbf; --grid: #2e2e4a; --axis: #b4adbf;
   --accent: #6b83f2; --highlight: #ffd166; --good: #3ddc97; --danger: #ef476f; --road: #34344f;
-  --series-1: #6b83f2; --series-2: #e8730a; --series-3: #05a87d;
+  --series-1: #6b83f2; --series-2: #e8730a; --series-3: #05a87d; --series-4: #d04fc0; --engine-1: #b56cf0; --engine-2: #b08a00;
 }
 * { box-sizing: border-box; }
 body { margin: 0; }

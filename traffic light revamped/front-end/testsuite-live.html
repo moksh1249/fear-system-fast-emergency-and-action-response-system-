@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Live simulation</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="css/testsuite-live.css">
+</head>
+<body>
+<!-- One running simulation of a test run, as it happens: see js/simulation/testsuite-live.js -->
+<header id="bar">
+  <span class="brand">Live simulation</span>
+  <label>Simulation <select id="sim"></select></label>
+  <label>Playback <select id="rate">
+    <option value="1">Real speed</option>
+    <option value="2">2× real speed</option>
+    <option value="5">5× real speed</option>
+    <option value="0">As fast as the test runs</option>
+  </select></label>
+  <label>Colour by <select id="colour">
+    <option value="speed">Speed</option>
+    <option value="real">How they look</option>
+    <option value="type">Vehicle type</option>
+  </select></label>
+  <span class="grow"></span>
+  <span id="clock" title="Time of day in the simulation">--:--:--</span>
+  <button id="zoomOut" type="button" title="Zoom out" aria-label="Zoom out">−</button>
+  <button id="zoomIn" type="button" title="Zoom in" aria-label="Zoom in">+</button>
+  <button id="fit" type="button" title="Show the whole map">Fit</button>
+</header>
+<main>
+  <div id="stage">
+    <canvas id="map" aria-label="Map with the vehicles of the simulation"></canvas>
+    <div id="message" role="status">Loading the map…</div>
+  </div>
+  <aside>
+    <section class="card">
+      <h2 id="title">–</h2>
+      <p class="hint" id="pace"></p>
+      <dl id="figures"></dl>
+    </section>
+    <section class="card" id="picked" hidden>
+      <h2>Chosen vehicle <button id="unpick" type="button" aria-label="Stop following this vehicle">×</button></h2>
+      <dl id="pickedFigures"></dl>
+    </section>
+    <section class="card">
+      <h2>Colours</h2>
+      <ul id="legend"></ul>
+    </section>
+    <section class="card">
+      <h2>The day so far</h2>
+      <div class="chart"><span>Vehicles on the road</span><svg id="chartRoad" viewBox="0 0 260 70" preserveAspectRatio="none" role="img" aria-label="Vehicles on the road so far"></svg><small id="chartRoadNote"></small></div>
+      <div class="chart"><span>Average speed, km/h</span><svg id="chartSpeed" viewBox="0 0 260 70" preserveAspectRatio="none" role="img" aria-label="Average speed so far"></svg><small id="chartSpeedNote"></small></div>
+    </section>
+    <p class="hint">Drag or use two fingers to move, scroll or pinch to zoom, click a vehicle to follow it. Watching does not change the results.</p>
+  </aside>
+</main>
+<script src="js/simulation/vehicle-art.js"></script>
+<script src="js/simulation/testsuite-live.js"></script>
+</body>
+</html>

@@ -1,7 +1,7 @@
 #pragma once
 
 // SignalMode::Nco - FEAR-NCO, network-wide coordination for several emergency
-// vehicles (EVs) at once. research/fear_nco/README.md describes the method and
+// vehicles (EVs) at once. testsuite/research/fear_nco/ describes the method and
 // the study behind it. On top of density mode's queue-driven signals:
 //   - a light turns green for an EV as early as the queue ahead of it and its
 //     spare time before the deadline call for, instead of always 10 s before;

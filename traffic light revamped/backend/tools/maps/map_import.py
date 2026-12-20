@@ -9,8 +9,10 @@ replacing it, so hand edits, signals and areas already there are kept:
   - the new area is projected with the existing map's origin, so it lands in
     the same x/y metres space as everything else (the engine, the viewer and
     the apps all share it);
-  - roads, nodes, buildings and amenities the map already has (same OSM ids)
-    are skipped, so overlapping exports don't duplicate anything;
+  - what the map already has is left as it is, so overlapping exports don't
+    put a road on top of itself - not even when OpenStreetMap has renumbered
+    it since - and new roads are joined to the ones they meet there, at the
+    junction they share or at a new one (map_stitch.py);
   - synthetic ids (trim_N endpoints, jg_N junction groups) start past the
     map's own id counter, so they can't collide;
   - OSM highway=traffic_signals points become working signals on the
@@ -20,7 +22,7 @@ replacing it, so hand edits, signals and areas already there are kept:
 
 The previous map_data.json is backed up to maps/ first.
 
-    python -m backend.map_import <file.osm>
+    python -m backend.tools.maps.map_import <file.osm>
 """
 
 from __future__ import annotations
@@ -35,6 +37,7 @@ from datetime import datetime, timezone
 from typing import Callable, Optional
 
 from . import osm_to_json as o2j
+from .map_stitch import Stitcher, network
 from .signal_rules import normalize_signals
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -48,6 +51,11 @@ MAX_GROUP_SPAN_M = 150.0  # the biggest real junction cluster on the original ma
 def _num_suffix(s: str) -> int:
     tail = s.rsplit("_", 1)[-1]
     return int(tail) if tail.isdigit() else 0
+
+
+def _from(item_id: str, osm_ids: set) -> bool:
+    """Whether a building or amenity (b_<id>, a_<id>_c) was made from one of these OSM ways."""
+    return any(part in osm_ids for part in item_id.split("_"))
 
 
 def _approaches(cluster: list, nodes: dict, ways: list) -> list:
@@ -100,14 +108,9 @@ def import_osm(osm_path: str, map_path: str = MAP_PATH, log: Callable[[str], Non
 
     existing_nodes = data.setdefault("nodes", {})
     existing_ways = data.setdefault("ways", [])
-    existing_base = {w["id"].split("_s")[0] for w in existing_ways}
-    before = len(ways)
-    ways = [w for w in ways if w["id"] not in existing_base]
-    log(f"{len(ways)} new road(s) ({before - len(ways)} already on the map, skipped)")
-    if not ways:
-        raise ValueError("every road in this file is already on the map")
-
-    ways = o2j.split_ways_at_junctions(ways)
+    sources = meta.get("sources")
+    if not isinstance(sources, list):
+        sources = [{"file": meta.get("source"), "bounds": meta.get("bounds")}] if meta.get("source") else []
     counter = int(meta.get("nextIdCounter") or 1)
     for nid in existing_nodes:
         if nid.startswith(("trim_", "n_")):
@@ -116,18 +119,45 @@ def import_osm(osm_path: str, map_path: str = MAP_PATH, log: Callable[[str], Non
         g = (n.get("tags") or {}).get("join_group")
         if g:
             counter = max(counter, _num_suffix(g) + 1)
-    ways, next_counter = o2j.shorten_and_group_junctions(ways, nodes, next_id_start=counter)
+
+    def next_id() -> int:
+        nonlocal counter
+        counter += 1
+        return counter
+
+    stitch = Stitcher(data, nodes, ways, [{"importedAt": meta.get("generated"), **s} for s in sources], next_id)
+    in_file = len(ways)
+    ways = stitch.new_ways()
+    found = stitch.stats
+    log(f"{in_file} road(s) in the file: {found['on the map']} already on the map"
+        + (f", {found['other id']} there under another number" if found["other id"] else "")
+        + (f", {found['left away']} removed from the map earlier or part of a junction, left away" if found["left away"] else "")
+        + (f", {found['continued']} continued where the earlier import ended" if found["continued"] else ""))
+    if not ways:
+        raise ValueError("every road in this file is already on the map")
+    anchors = stitch.join(ways)
+    log(f"Joined to the map at {found['joined']} place(s), {found['cut']} road(s) there cut for a new junction"
+        + (f"; {found['not joined']} place(s) not joined, the road there is no longer on the map" if found["not joined"] else ""))
+
+    ways = o2j.split_ways_at_junctions(ways, {n for n, _ in anchors})
+    ways, next_counter = o2j.shorten_and_group_junctions(ways, nodes, next_id_start=counter,
+                                                         anchors={k: f"@{g}" for k, g in anchors.items()})
+    if not ways and not found["cut"]:  # (only short connections inside junctions that are there)
+        raise ValueError("every road in this file is already on the map")
     # osm_to_json numbers junction groups jg_1, jg_2, ... on every run - right
     # for a whole new map, but merged into an existing one those ids collide
     # with its own groups and fuse unrelated junctions kilometres apart into
     # one "intersection". Every group from this import gets a fresh id past
-    # everything the map already uses.
+    # everything the map already uses; "@jg_N" is a junction of the map itself.
     used_groups = {(n.get("tags") or {}).get("join_group") for n in existing_nodes.values()} - {None}
     seq = max([next_counter, counter] + [_num_suffix(g) + 1 for g in used_groups])
     remap: dict = {}
     for n in nodes.values():
         g = (n.get("tags") or {}).get("join_group")
         if g:
+            if g.startswith("@"):
+                n["tags"]["join_group"] = g[1:]
+                continue
             if g not in remap:
                 remap[g] = f"jg_{seq}"
                 seq += 1
@@ -160,19 +190,25 @@ def import_osm(osm_path: str, map_path: str = MAP_PATH, log: Callable[[str], Non
     existing_ways.extend(new_ways)
     have_b = {b.get("id") for b in data.setdefault("buildings", [])}
     have_a = {a.get("id") for a in data.setdefault("amenities", [])}
-    nb = [b for b in buildings if b.get("id") not in have_b]
-    na = [a for a in amenities if a.get("id") not in have_a]
+    away = {f["id"] for f in feature_ways if stitch.was_left_away(f)}  # (deleted from the map since)
+    nb = [b for b in buildings if b.get("id") not in have_b and not _from(b["id"], away)]
+    na = [a for a in amenities if a.get("id") not in have_a and not _from(a["id"], away)]
     data["buildings"].extend(nb)
     data["amenities"].extend(na)
     log(f"Added {len(new_ways)} road segment(s), {added_nodes} node(s), {len(nb)} building(s), {len(na)} amenit(ies)")
 
     # OSM traffic signals -> working signals on the junctions they mark
+    new_ids = {w["id"] for w in new_ways}
+    new_groups = {(existing_nodes[nid].get("tags") or {}).get("join_group") for w in new_ways for nid in (w["nodes"][0], w["nodes"][-1])}
+    new_groups |= stitch.touched
     clusters: dict = {}
-    for w in new_ways:
+    group_ways: dict = {}  # junction -> every road at it, the map's own included
+    for w in existing_ways:
         for nid in (w["nodes"][0], w["nodes"][-1]):
             g = (existing_nodes[nid].get("tags") or {}).get("join_group")
-            if g:
+            if g and g in new_groups:
                 clusters.setdefault(g, set()).add(nid)
+                group_ways.setdefault(g, {})[w["id"]] = w
     centroids = {g: (sum(existing_nodes[m]["x"] for m in ms) / len(ms), sum(existing_nodes[m]["y"] for m in ms) / len(ms))
                  for g, ms in clusters.items()}
     signalled = set()
@@ -191,7 +227,7 @@ def import_osm(osm_path: str, map_path: str = MAP_PATH, log: Callable[[str], Non
         members = sorted(clusters[g])
         if any(existing_nodes[m].get("signal") for m in members):
             continue
-        appr = _approaches(members, existing_nodes, new_ways)
+        appr = _approaches(members, existing_nodes, list(group_ways[g].values()))
         if len(appr) < 2:
             continue
         primary = existing_nodes[members[0]]
@@ -202,6 +238,24 @@ def import_osm(osm_path: str, map_path: str = MAP_PATH, log: Callable[[str], Non
         }
         primary.setdefault("tags", {})["highway"] = "traffic_signals"
         made += 1
+    extended = 0
+    for g in stitch.touched:  # a new road at a junction with a signal gets its turn there
+        holder = next((existing_nodes[m] for m in sorted(clusters.get(g, ())) if existing_nodes[m].get("signal")), None)
+        phases = (holder or {}).get("signal", {}).get("phases")
+        if not phases:
+            continue
+        appr = _approaches(sorted(clusters[g]), existing_nodes, list(group_ways[g].values()))
+        order = [wid for wid, _ in appr]
+        for k, wid in enumerate(order):
+            if wid not in new_ids or any(wid in (p.get("wayIds") or []) for p in phases):
+                continue
+            before = next((i for i, p in enumerate(phases) if order[k - 1] in (p.get("wayIds") or [])), len(phases) - 1)
+            phases.insert(before + 1, {"id": "", "label": "", "wayIds": [wid], "greenSec": 25, "yellowSec": 3})
+            extended += 1
+        for i, p in enumerate(phases):
+            p["id"], p["label"] = f"ph_{i + 1}", f"Approach {i + 1}"
+    if extended:
+        log(f"{extended} new road(s) got a green phase at a signal that was there already")
     log(f"Created {made} traffic signal(s) from the OSM traffic_signals tags")
     stats = normalize_signals(data)
     log(f"Signal rule check: {stats}")
@@ -210,9 +264,9 @@ def import_osm(osm_path: str, map_path: str = MAP_PATH, log: Callable[[str], Non
     meta["bounds"] = {"minlat": min(old["minlat"], bounds["minlat"]), "minlon": min(old["minlon"], bounds["minlon"]),
                       "maxlat": max(old["maxlat"], bounds["maxlat"]), "maxlon": max(old["maxlon"], bounds["maxlon"])}
     meta["nextIdCounter"] = max(next_counter, int(meta.get("nextIdCounter") or 1))
-    sources = meta.get("sources")
-    if not isinstance(sources, list):
-        sources = [{"file": meta.get("source"), "bounds": old}] if meta.get("source") else []
+    links = network(data, new_ids)
+    log(f"{links['new km']:.1f} km of new roads, {links['linked km']:.1f} km of them connected to the roads that were there"
+        + ("" if links["linked km"] > 0 else " - the new area does not touch the old one, so no trip can go from one to the other"))
     sources.append({"file": label or os.path.basename(osm_path), "bounds": bounds,
                     "importedAt": datetime.now(timezone.utc).isoformat(), "roads": len(new_ways), "signals": made})
     meta["sources"] = sources
@@ -240,10 +294,11 @@ def import_osm(osm_path: str, map_path: str = MAP_PATH, log: Callable[[str], Non
     os.replace(tmp, map_path)
     log(f"Map saved (previous version backed up as {os.path.basename(backup)})")
     return {"roads": len(new_ways), "nodes": added_nodes, "buildings": len(nb), "amenities": len(na),
-            "signals": made, "bounds": meta["bounds"], "backup": backup}
+            "signals": made, "joined": found["joined"], "linkedKm": round(links["linked km"], 1), "newKm": round(links["new km"], 1),
+            "bounds": meta["bounds"], "backup": backup}
 
 
 if __name__ == "__main__":
     if len(sys.argv) < 2:
-        sys.exit("usage: python -m backend.map_import <file.osm>")
+        sys.exit("usage: python -m backend.tools.maps.map_import <file.osm>")
     print(import_osm(sys.argv[1]))
