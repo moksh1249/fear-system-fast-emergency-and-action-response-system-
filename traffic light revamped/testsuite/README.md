@@ -9,11 +9,23 @@ traffic signals change:
 | `default` | Fixed timings. Emergency vehicles get no help. |
 | `emergency` | Fixed timings, but signals turn green ahead of an emergency vehicle. |
 | `density` | Timings follow the queues (the "Auto" mode), plus the same emergency priority. |
-| `nco` | FEAR-NCO: as `density`, but emergencies that need the same junctions are planned together, and drivers are advised to keep off the roads they need. Half of the drivers follow the advice (`--comply`). |
+| `nco` | FEAR-NCO, its lighter version: as `density`, but where several emergencies need one junction the order with the least risk of being late is chosen, and drivers are advised to keep off the roads they need. Half of the drivers follow the advice (`--comply`). |
+| `planner` | FEAR-NCO's full planner: as `nco`, but every 5 seconds the routes of all emergency vehicles and who goes first at every light on their way are settled together. |
 
 Each mode runs on **two engines**: FEAR's own and [SUMO](https://eclipse.dev/sumo/),
 the open-source simulator many traffic studies use. A result that holds on both
 doesn't depend on one simulator's way of driving. One engine alone can be chosen too.
+
+`planner` plans the same way as the FEAR-NCO study, but FEAR's junctions have one
+approach green at a time, where the study's had two opposite ones.
+`research/fear_nco/README.md` lists the differences between the two versions.
+
+Every mode runs on every **area**: the whole map, a city drawn on it, or the
+**5×5 grid**, a made-up town of 25 junctions with lights, 200 m apart
+(`grid_map.py`). Studies of emergency vehicles and traffic lights usually compare on
+such a grid: emergencies meet at its lights often, which they rarely do on the real
+map. Its distances are short, so the response targets there are a third of the usual
+8, 12 and 16 minutes.
 
 It then compares the modes on trip time, congestion, delay, red-light waiting,
 emergency response time and bottlenecks.
@@ -31,7 +43,7 @@ In the simulation page (`simulation.html`), the sidebar has a **Traffic Test
 Suite** section:
 
 - **Open test suite** opens a panel over the map. On the left: the settings
-  (trips per day, most vehicles on the road, days, city, **engine**, speed, hours, signal
+  (trips per day, most vehicles on the road, days, area, **engine**, speed, hours, signal
   modes, and under *More settings* the seeds, commute share, emergencies per
   hour and the share of drivers who follow FEAR-NCO's advice), with an estimate of how
   long the run will take, and **Run test**. While a run is going, the panel
@@ -82,7 +94,8 @@ It asks for:
   limit (the default).
 - **Days to simulate**.
 - **Engine**: `both`, `fear` or `sumo` (asked only when SUMO is installed).
-- **City**: one of the cities (jurisdictions) drawn in the map editor, or `all`.
+- **Area to simulate**: one of the cities (jurisdictions) drawn in the map editor, `all`,
+  or `5x5 grid`.
 - **Speed**: `1`, `2`, `4` ... times real time, or `max`. At `1` the day takes
   18 hours. Physics always runs in 0.05 s steps, so the speed changes only
   how long you wait, not the results.
@@ -91,6 +104,7 @@ The same settings can be given on the command line, which skips the questions:
 
 ```powershell
 ..\.venv\Scripts\python.exe testsuite\run_suite.py --trips-per-day 100000 --days 7 --city ghaziabad --speed max
+..\.venv\Scripts\python.exe testsuite\run_suite.py --city "5x5 grid" --incidents-per-hour 60 --hours 6 --speed max
 ..\.venv\Scripts\python.exe testsuite\run_suite.py --run-id 2026-12-19_09-00-00 --add-days 3
 ```
 
@@ -230,8 +244,35 @@ compared in pairs (`reports/significance.py`):
   compared, not single trips.
 - **95% range:** where the real average difference most likely lies.
 - **p:** the chance of a difference this big if the two modes were really the
-  same. Below 0.05 it is marked *better* or *worse*. With many comparisons,
-  about 1 in 20 falls below 0.05 by luck.
+  same.
+- **Corrected p:** a dozen measures are compared for each pair of modes, and
+  about 1 in 20 would fall below 0.05 by luck. This p allows for that (Holm's
+  method). Below 0.05 the difference is marked *better* or *worse*. *Perhaps*
+  means only the plain p is that low.
+
+### Research statistics
+
+The dashboard also gives the measures of the FEAR-NCO study and the indexes
+traffic studies use, each with its 95% range where it has one:
+
+| Measure | Meaning |
+|---|---|
+| Past their target | Share of calls answered later than 8, 12 or 16 minutes, by urgency. A call still waiting at the end counts once its target has passed. Its 95% range is Wilson's. |
+| Time past the target | Minutes late, 0 for calls in time, averaged over all calls. |
+| Response against an empty road | All response times together, divided by the time the quickest routes take on empty roads. |
+| Travel time index | Trip time divided by the same route's time on empty roads. |
+| Planning time index | The travel time index 95% of trips stay below. |
+| Buffer index | How much more that is than the average, as a share of the average. |
+| Two emergencies at one junction | How often two emergency vehicles needed the same lights from different roads at once. Only where that happens can FEAR-NCO's ordering make a difference. |
+
+Three of the study's measures are not here: the extra delay that the emergencies
+cause, the time traffic takes to recover, and the extra waiting. They need a second
+simulation of every day without emergencies.
+
+Runs from before 20 December 2026 don't record how urgent a call was, so they
+show no targets. To add these statistics to an older run:
+
+    python testsuite/reports/analyze.py testsuite/results/<run>
 
 One simulated day is one sample of a city's traffic. For a firm conclusion,
 simulate several days.

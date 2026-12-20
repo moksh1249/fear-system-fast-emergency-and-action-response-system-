@@ -450,6 +450,14 @@ struct TripRecord {
 };
 
 struct Vehicle {
+    // Replaces the route from the next step on. The junction noted as next may
+    // not be on the new one; it is looked up again when the vehicle moves.
+    template <typename Steps> void takeRoute(const Steps& steps) {
+        route.resize(routeIdx + 1);
+        route.insert(route.end(), steps.begin(), steps.end());
+        if (nextJ >= route.size() || !route[nextJ].isJunction) nextJ = 0;
+    }
+
     // First what is looked at for every vehicle on every tick, the driver's own
     // and what others see of it: together it fits a few cache lines. The comments
     // further down explain the less obvious ones where their group is.

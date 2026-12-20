@@ -129,7 +129,7 @@ A switch at the top of the sidebar chooses where the vehicles come from:
 
 ### Traffic lights
 
-Only one approach to a junction is green at a time, and the next one starts only when the junction is clear. There are four ways to run them:
+Only one approach to a junction is green at a time, and the next one starts only when the junction is clear. There are five ways to run them:
 
 | Mode | What the lights do | Live map | Test suite |
 |---|---|---|---|
@@ -137,6 +137,7 @@ Only one approach to a junction is green at a time, and the next one starts only
 | **Fixed + emergency priority** | The same, but the approach of an emergency vehicle turns green about 10 seconds before it arrives. | Yes | Yes |
 | **Adaptive + emergency priority** (Auto) | The approach with the biggest queue goes next, for 6 to 30 seconds. Emergency priority as above. | Yes | Yes |
 | **FEAR-NCO** | As adaptive, but emergencies that need the same junctions are planned together, and drivers are asked to keep off their roads. | No, it is still research | Yes |
+| **FEAR-NCO full planner** | As FEAR-NCO, but the routes and the order at every light are settled for all emergency vehicles together. | No, it is still research | Yes |
 
 ### The traffic itself
 
@@ -219,7 +220,7 @@ FEAR is a working prototype, not yet a certified emergency service.
 The **Simulation** section in the simulation page's sidebar plays one day of traffic on the map, with the same settings as one run of the test suite:
 
 1. Set the **trips per day**, the **hours of the day** (05:00 to 23:00) and the **city**. *More settings* has the seed, the most vehicles on the road, the commute share, emergencies per hour, and the share of drivers who follow FEAR-NCO's advice.
-2. Choose the **signal mode**: fixed timings, fixed + emergency priority, adaptive + emergency priority, or FEAR-NCO. You can switch it while the day runs.
+2. Choose the **signal mode**: fixed timings, fixed + emergency priority, adaptive + emergency priority, FEAR-NCO, or its full planner. You can switch it while the day runs.
 3. Choose the **speed**. This is how fast the engine works the traffic out, not how the map is drawn. If the computer can't keep up, the sidebar shows the speed it reaches.
 4. Press **Start**. For a day that starts later than 05:00, FEAR first fills the roads with 15 minutes of traffic.
 
@@ -236,7 +237,7 @@ The test suite answers "is this way of running the lights really better?" It sim
 **To run it:**
 
 1. Open the simulation page and choose **Traffic Test Suite → Open test suite** in the sidebar.
-2. Set the trips per day, days, city, **engine** (both, FEAR or SUMO) and signal modes. The defaults are fine for a first run.
+2. Set the trips per day, days, **area** (the whole map, a city, or the 5×5 grid), **engine** (both, FEAR or SUMO) and signal modes. The defaults are fine for a first run.
 3. Press **Run test**. The panel shows the progress and an estimate of the time left. The run continues if you close the browser.
 4. Press **Live view** beside a simulation to watch its vehicles and lights on the map, in a new tab.
 5. Press **Stop and show the results so far** if you don't want to wait for the end.
@@ -252,7 +253,7 @@ Add `--engine fear` or `--engine sumo` for one engine, `--days 7` for a week, or
 
 **What you get,** under **View results** and in `traffic light revamped/testsuite/results/`:
 
-- a **dashboard**: trip times, congestion, waiting at red, emergency response, the day hour by hour, the worst bottlenecks, and how sure each difference is (95% range and p-value, from the same trips and calls in both modes);
+- a **dashboard**: trip times, congestion, waiting at red, emergency response, the day hour by hour, the worst bottlenecks, research statistics (emergencies past their target, travel time indexes), and how sure each difference is (95% range and p-value, from the same trips and calls in both modes);
 - a **heatmap** of the city that plays through the day, for each mode side by side;
 - **both engines compared**: do they agree on the traffic, and on which mode is better?
 - for several days, a page that averages them and shows how much days differ.
@@ -271,6 +272,8 @@ SUMO is optional. Without it, the suite uses FEAR's engine. To add it, install S
 - **what to give back**: approaches that lost their green get it later.
 
 Being on time always comes first. Other traffic only decides between plans that are equally good for the emergencies.
+
+That is the full planner. There is also a lighter version, which decides who goes first junction by junction and lets each vehicle look for its own best route. The test suite has both as signal modes, on the whole map, a city, or a 5×5 grid like the study's. The table below is the full planner in the study; the Ghaziabad results are the lighter version. [The differences](traffic%20light%20revamped/testsuite/research/fear_nco/README.md#two-versions-of-fear-nco) are listed with the study.
 
 **What the study found** (all simulated):
 

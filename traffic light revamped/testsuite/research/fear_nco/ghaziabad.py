@@ -85,7 +85,7 @@ def simulate(a, seed, mode):
         rows = list(csv.DictReader(f))
     with open(os.path.join(out, "summary.json")) as f:
         s = json.load(f)
-    return dict(seed=seed, mode=mode, extra={k: s.get(k) for k in ("advised", "followedAdvice", "emergencyConflicts", "redEntries", "untangled")},
+    return dict(seed=seed, mode=mode, extra={k: s.get(k) for k in ("advised", "followedAdvice", "emergencyMeetings", "redEntries", "untangled")},
                 calls=[dict(id=int(r["id"]), due=float(r["dueSec"]), urgency=int(r["urgency"]), type=r["type"], response=float(r["responseSec"]))
                        for r in rows if r["purpose"] == "emergency" and float(r["dueSec"]) < LAST_CALL],
                 others={r["id"]: [float(r["arriveSec"]) - float(r["dueSec"]), float(r["freeFlowSec"])] for r in rows if r["purpose"] != "emergency" and r["status"] == "done"},

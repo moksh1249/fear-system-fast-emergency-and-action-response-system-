@@ -47,7 +47,7 @@ __BODY__</div>
 <script>
 const R = __DATA__;
 const MODES = Object.keys(R.modes);
-const SLOT = {}; ["default", "emergency", "density", "nco"].forEach((m, i) => SLOT[m] = `var(--series-${i + 1})`);
+const SLOT = {}; ["default", "emergency", "density", "nco", "planner"].forEach((m, i) => SLOT[m] = `var(--series-${i + 1})`);
 [["fear", 1], ["sumo", 2]].forEach(([e, i]) => SLOT[e] = `var(--engine-${i})`);
 const col = m => SLOT[m] || "var(--series-1)";
 const label = m => R.modes[m].label;
@@ -215,6 +215,10 @@ BODY = r"""<header class="band">
 <p class="sub" id="surenote"></p>
 <div class="grid wide" id="sure"></div>
 
+<h2>Research statistics</h2>
+<p class="sub" id="researchnote"></p>
+<div class="grid wide" id="research"></div>
+
 <h2>Through the day</h2>
 <p class="sub">Five-minute averages from 05:00. Hover a chart (or focus it and use the arrow keys) to read every mode at that time.</p>
 <div class="grid wide" id="series"></div>
@@ -269,9 +273,11 @@ MODES.forEach(m => { const s = el("span", { class: "chip" }, lg); const k = el("
     ["Average wait to leave", "avgWaitToLeaveMin", "low", v => fmt(v) + " min"],
     ["Average speed", "avgSpeedKmh", "high", v => fmt(v) + " km/h"],
     ["Trips that arrived", "trips.arrivedShare", "high", v => fmt(v * 100) + "%"],
+    ["Travel time index (1 = empty roads)", "travelTimeIndex", "low", v => fmt(v, 2)],
     ["Vehicle-hours lost", "hoursLost", "low", v => fmt(v, 0) + " h"],
     ["Average emergency response", "emergency.avgResponseMin", "low", v => fmt(v) + " min"],
     ["Emergency response, slowest 10%", "emergency.p90ResponseMin", "low", v => fmt(v) + " min"],
+    ["Emergencies past their target", "emergency.missedShare", "low", v => fmt(v * 100) + "%"],
   ];
   rows.forEach(([name, path, better, f]) => {
     const vals = MODES.map(m => get(R.modes[m], path)); const ok = vals.filter(v => v != null);
@@ -305,23 +311,48 @@ const signed = (v, d = 2) => v == null ? "–" : (Math.abs(v) < 0.5 / 10 ** d ? 
 const clearCell = (v, better) => {
   if (!v) return "–";
   const good = better === "high" ? v.mean > 0 : v.mean < 0;
-  return v.p == null ? { text: "too few to say" } : v.p < 0.05 ? { text: good ? "better" : "worse", best: good } : { text: "not clear" };
+  if (v.p == null) return { text: "too few to say" };
+  if ((v.sure ?? v.p) < 0.05) return { text: good ? "better" : "worse", best: good };
+  return { text: v.p < 0.05 ? (good ? "perhaps better" : "perhaps worse") : "not clear" };
 };
 {
   const s = R.significance, note = document.getElementById("surenote"), box = document.getElementById("sure");
   if (!s || !s.comparisons.length) {
     note.textContent = s ? "Only one mode was simulated, so there is nothing to compare it with." : "This run was analysed before these figures were kept. Run testsuite/reports/analyze.py on it to add them.";
   } else {
-    note.textContent = "Every mode drove the same trips and answered the same emergency calls, so they are compared pair by pair. p is the chance of a difference this big if two modes were really the same: below 0.05 it is marked better or worse. One simulated day is one sample; more days make this firmer.";
+    note.textContent = "Every mode drove the same trips and answered the same emergency calls, so they are compared pair by pair. p is the chance of a difference this big if two modes were really the same. The corrected p allows for comparing a dozen measures at once: below 0.05 the difference is marked better or worse. “Perhaps” means only the plain p is that low. One simulated day is one sample; more days make this firmer.";
     const same = s.sameTrips;
     if (same.trips) tableCard("sure", "The same trips in every mode", `The ${same.trips.toLocaleString()} ordinary trips that arrived in all modes. Averages per trip.`, ["", ...MODES.map(label)],
-      s.measures.map(x => { const vals = MODES.map(m => same.modes[m][x.key]), f = v => fmt(v, 2), b = bestOf(vals, x.better, f); return [`${x.label}, ${x.unit}`, ...vals.map(v => ({ text: f(v), best: isBest(v, b, f) }))]; }));
+      s.measures.map(x => { const vals = MODES.map(m => same.modes[m][x.key]), f = v => fmt(v, 2), b = bestOf(vals, x.better, f); return [x.label + (x.unit ? ", " + x.unit : ""), ...vals.map(v => ({ text: f(v), best: isBest(v, b, f) }))]; }));
     s.comparisons.forEach(c => {
-      const e = c.emergency, rows = s.measures.filter(x => c.measures[x.key]).map(x => { const v = c.measures[x.key]; return [`${x.label}, ${x.unit}`, signed(v.mean), v.low == null ? "–" : `${signed(v.low)} to ${signed(v.high)}`, pText(v.p), clearCell(v, x.better)]; });
-      if (e) rows.unshift(["Emergency response, min", signed(e.mean), e.low == null ? "–" : `${signed(e.low)} to ${signed(e.high)}`, pText(e.p), clearCell(e, "low")]);
-      tableCard("sure", `${label(c.mode)} minus ${label(c.against)}`, `${e ? e.pairs + " emergency calls" : "No emergency calls"} and ${c.trips.toLocaleString()} ordinary trips that arrived in both.`, ["", "Difference", "95% range", "p", ""], rows);
+      const e = c.emergency, lines = (list, got) => (list || []).filter(x => got && got[x.key]).map(x => { const v = got[x.key]; return [x.label + (x.unit ? ", " + x.unit : ""), signed(v.mean), v.low == null ? "–" : `${signed(v.low)} to ${signed(v.high)}`, pText(v.p), pText(v.sure), clearCell(v, x.better)]; });
+      const rows = [...lines(s.callMeasures, c.emergencies), ...lines(s.measures, c.measures)];
+      tableCard("sure", `${label(c.mode)} minus ${label(c.against)}`, `${e ? e.pairs + " emergency calls" : "No emergency calls"} and ${c.trips.toLocaleString()} ordinary trips that arrived in both.`, ["", "Difference", "95% range", "p", "Corrected p", ""], rows);
     });
   }
+}
+
+// ---- research statistics ----
+{
+  const s = R.significance || {}, note = document.getElementById("researchnote"), per = s.perMode;
+  note.textContent = "The measures of the FEAR-NCO study, and the travel time indexes used in traffic research, for this run. How sure the differences are stands in the tables above. "
+    + "The study's own figures are under Research results: they come from another road network with ten emergencies at once, so they can't be compared with these one to one.";
+  if (per) {
+    const cell = (v, d, u = "") => !v ? "–" : fmt(v.mean, d) + u + (v.low == null ? "" : ` [${fmt(v.low, d)}, ${fmt(v.high, d)}]`);
+    const row = (name, key, d, u) => [name, ...MODES.map(m => cell(per[m][key], d, u))];
+    const planning = MODES.filter(m => (m === "nco" || m === "planner") && M[m].engine.emergencyMeetings != null), plan = MODES.includes("planner") ? M.planner.engine : null;
+    const met = planning.length ? Math.max(...planning.map(m => M[m].engine.emergencyMeetings)) : null;
+    const rows = [["Calls", ...MODES.map(m => String(M[m].emergency.calls))], row("Past their target", "missed", 1, "%"), row("The most urgent past their target", "missedTop", 1, "%"),
+      row("Time past the target, min per call", "over", 2), row("Response time, min", "response", 2), row("Response against an empty road, times", "ratio", 2)];
+    if (met != null) rows.push(["Two emergencies at one junction", ...MODES.map(m => planning.includes(m) ? fmt(M[m].engine.emergencyMeetings, 0) : "–")]);
+    tableCard("research", "Emergencies", `Averages over the calls, with their 95% range in brackets. Targets: ${[8, 12, 16].map(x => fmt(x * (R.settings.targetScale || 1), R.settings.targetScale ? 1 : 0)).join(", ").replace(/, ([^,]*)$/, " and $1")} minutes by urgency.`, ["", ...MODES.map(label)], rows);
+    if (plan && plan.plans) el("p", { class: "note", text: `The full planner made ${fmt(plan.plans, 0)} plans, ${fmt(plan.planMs, 1)} ms each on average and ${fmt(plan.worstPlanMs, 0)} ms at most. It sent emergency vehicles another way ${fmt(plan.plannedRoutes, 0)} times and settled ${fmt(plan.ordersSettled, 0)} orders at shared lights. The calls took ${fmt(plan.timeAgainstPlan, 2)} times as long as first planned.` }, document.querySelector("#research .card"));
+    if (met != null && met < 10 && !(plan && plan.ordersSettled >= 10)) el("p", { class: "note", text: `${met ? `Only ${met} time${met === 1 ? "" : "s"}` : "Never"} in this run did two emergency vehicles need the same lights from different roads. Deciding who goes first is what sets FEAR-NCO apart, so this run hardly tests it. That takes many emergencies in heavy traffic, such as 60 an hour through the morning rush.` }, document.querySelector("#research .card"));
+  }
+  const line = (name, f) => [name, ...MODES.map(m => f(M[m]))], q = x => x.bottlenecks.longestQueue;
+  tableCard("research", "Other traffic", "1.00 is an empty road. The planning time index is what 95% of trips stay below, the buffer index the spare time that takes on top of the average.", ["", ...MODES.map(label)],
+    [line("Travel time index", x => fmt(x.travelTimeIndex, 2)), line("Planning time index", x => fmt(x.planningTimeIndex, 2)), line("Buffer index", x => x.bufferIndex == null ? "–" : fmt(x.bufferIndex * 100, 0) + "%"),
+     line("Stops per trip", x => fmt(x.avgStops, 2)), line("Longest junction queue, vehicles (15 min average)", x => q(x) ? `${fmt(q(x).vehicles)} at ${q(x).at}` : "–")]);
 }
 
 // ---- through the day ----
@@ -416,7 +447,7 @@ MODES.forEach(m => {
     [["Arrived", ...t.map(x => x.arrived.toLocaleString())], ["Still driving at the end", ...t.map(x => x.stillDriving.toLocaleString())],
      ["Never got onto the road", ...t.map(x => x.neverLeft.toLocaleString())], ["No route", ...t.map(x => x.noRoute.toLocaleString())],
      ["Vehicle-km driven", ...MODES.map(m => fmt(M[m].vehicleKm, 0))],
-     ...(MODES.some(m => M[m].engine.advised) ? [["Drivers advised to leave a road free (and who did)", ...MODES.map(m => M[m].engine.advised ? `${fmt(M[m].engine.advised, 0)} (${fmt(M[m].engine.followedAdvice, 0)})` : "–")], ["Times two emergencies needed one junction", ...MODES.map(m => M[m].engine.advised == null && !M[m].engine.emergencyConflicts ? "–" : fmt(M[m].engine.emergencyConflicts, 0))]] : []),
+     ...(MODES.some(m => M[m].engine.advised) ? [["Drivers advised to leave a road free (and who did)", ...MODES.map(m => M[m].engine.advised ? `${fmt(M[m].engine.advised, 0)} (${fmt(M[m].engine.followedAdvice, 0)})` : "–")]] : []),
      ["Red lights run", ...MODES.map(m => fmt(M[m].engine.redEntries, 0))],
      ["Standoffs untangled (see Definitions)", ...MODES.map(m => fmt(M[m].engine.untangled, 0))]]);
 }

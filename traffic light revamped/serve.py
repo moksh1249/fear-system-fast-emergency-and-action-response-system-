@@ -353,7 +353,8 @@ TESTSUITE_RESULTS_DIR = os.path.join(TESTSUITE_DIR, "results")
 TESTSUITE_RESEARCH_DIR = os.path.join(TESTSUITE_DIR, "research")
 TESTSUITE_SCRIPT = os.path.join(TESTSUITE_DIR, "run_suite.py")
 TESTSUITE_LOG_NAME = "run.log"
-TESTSUITE_MODES = ("default", "emergency", "density", "nco")
+TESTSUITE_MODES = ("default", "emergency", "density", "nco", "planner")
+TESTSUITE_GRID = "5x5 grid"  # testsuite/grid_map.py's made-up town, which only the test suite simulates
 TESTSUITE_ENGINES = ("both", "fear", "sumo")
 _testsuite_lock = threading.Lock()
 TESTSUITE_PROC = None   # (subprocess.Popen, run id, start time) | None
@@ -456,7 +457,7 @@ def testsuite_options():
     for a in data.get("areas") or []:
         if a.get("kind") == "jurisdiction" and a.get("polygon") and not a.get("default"):
             cities.append(a.get("name") or a.get("id"))
-    return {"cities": sorted(set(cities), key=str.lower), "modes": list(TESTSUITE_MODES), "sumo": testsuite_has_sumo(),
+    return {"cities": sorted(set(cities), key=str.lower), "grid": TESTSUITE_GRID, "modes": list(TESTSUITE_MODES), "sumo": testsuite_has_sumo(),
             "research": os.path.exists(os.path.join(TESTSUITE_RESEARCH_DIR, "index.html")), "cpus": os.cpu_count() or 1}
 
 
@@ -542,7 +543,7 @@ def testsuite_start(opts):
         return {"ok": False, "error": "the share of drivers who follow advice must be 0-1"}
     if not modes:
         return {"ok": False, "error": "choose at least one signal mode"}
-    if city.lower() != "all" and city not in testsuite_options()["cities"]:
+    if city.lower() != "all" and city != TESTSUITE_GRID and city not in testsuite_options()["cities"]:
         return {"ok": False, "error": f"no city called '{city}' on the map"}
 
     run_id = time.strftime("%Y-%m-%d_%H-%M-%S")

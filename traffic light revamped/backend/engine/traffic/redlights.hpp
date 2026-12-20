@@ -227,15 +227,18 @@ static GroupTurnInfo getGroupTurnInfo(const RedlightGroupConfig& g, double clock
 // at all. Every genuinely unsignalized junction (~99.9% of this map's
 // junctions) is unaffected by mode either way - there is no fixed phase
 // there for either mode to replace.
-enum class SignalMode { Default, EmergencyOnly, Density, Nco };
+enum class SignalMode { Default, EmergencyOnly, Density, Nco, Planner };
 
-// Modes in which the green goes to the approach with the most waiting (Nco: see nco.hpp).
-static bool followsQueues(SignalMode m) { return m == SignalMode::Density || m == SignalMode::Nco; }
+// Modes in which the green goes to the approach with the most waiting (Nco: see nco.hpp, Planner: planner_mode.hpp).
+static bool followsQueues(SignalMode m) { return m == SignalMode::Density || m == SignalMode::Nco || m == SignalMode::Planner; }
+// Modes that advise drivers to keep off the roads an emergency vehicle needs.
+static bool advisesDrivers(SignalMode m) { return m == SignalMode::Nco || m == SignalMode::Planner; }
 
 static SignalMode signalModeFromString(const std::string& s) {
     if (s == "emergency") return SignalMode::EmergencyOnly;
     if (s == "density") return SignalMode::Density;
     if (s == "nco") return SignalMode::Nco;
+    if (s == "planner") return SignalMode::Planner;
     return SignalMode::Default;
 }
 static const char* signalModeToString(SignalMode m) {
@@ -243,6 +246,7 @@ static const char* signalModeToString(SignalMode m) {
         case SignalMode::EmergencyOnly: return "emergency";
         case SignalMode::Density: return "density";
         case SignalMode::Nco: return "nco";
+        case SignalMode::Planner: return "planner";
         default: return "default";
     }
 }

@@ -118,6 +118,7 @@
 #include "vehicles.hpp"
 #include "traffic_model.hpp"
 #include "nco.hpp"
+#include "planner_mode.hpp"
 #include "live_routes.hpp"
 #include "day_report.hpp"
 #include "live_view.hpp"
@@ -1267,7 +1268,7 @@ int main(int argc, char** argv) {
         std::cerr << "usage: sim_engine <map_data.json> <map_data.ch.bin> <vehicles.json> "
                      "[--sim-seconds N] [--concurrency N] [--ramp-seconds N] [--stats-interval N] "
                      "[--track-vehicle ID] [--port N] [--speed N|max] [--start S] [--warm-until S] [--headless] "
-                     "[--signal-mode default|emergency|density|nco] [--comply P] [--warn-ahead METRES] [--mode simulation|realistic] "
+                     "[--signal-mode default|emergency|density|nco|planner] [--comply P] [--target-scale F] [--warn-ahead METRES] [--mode simulation|realistic] "
                      "[--schedule] [--report DIR] [--pace X] [--threads N]\n";
         return 2;
     }
@@ -1282,7 +1283,7 @@ int main(int argc, char** argv) {
     int trackId = -1, port = 8766;
     bool headless = false; // --headless skips the websocket server + real-time pacing (Phase 2's original mode - runs flat out, for scripted testing)
     // Phase 4 - see redlights.hpp's SignalMode comment. Toggleable live via
-    // {"cmd":"setSignalMode","value":"default"|"emergency"|"density"|"nco"}.
+    // {"cmd":"setSignalMode","value":"default"|"emergency"|"density"|"nco"|"planner"}.
     NcoController nco;
     double warnAheadM = 0; // early warning to drivers ahead of an emergency vehicle, 0 = only the siren
     SignalMode signalMode = SignalMode::Default;
@@ -1313,6 +1314,7 @@ int main(int argc, char** argv) {
         else if (a == "--signal-mode") signalMode = signalModeFromString(nextVal(a.c_str()));
         else if (a == "--warn-ahead") warnAheadM = std::stod(nextVal(a.c_str()));
         else if (a == "--comply") nco.comply = std::stod(nextVal(a.c_str()));
+        else if (a == "--target-scale") NcoController::targetScale = std::stod(nextVal(a.c_str()));
         else if (a == "--mode") simMode = simModeFromString(nextVal(a.c_str()));
         else { std::cerr << "unknown argument: " << a << "\n"; return 2; }
     }
@@ -1387,6 +1389,7 @@ int main(int argc, char** argv) {
         struct Reroute { size_t slot; int tripIdx; size_t routeIdx; int from, to; double currentCost, newCost; std::vector<RouteStep> route; bool advised = false, emergency = false; };
         std::vector<Reroute> reroutes;
         LiveRouter router(rg);
+        std::unique_ptr<PlannerMode> planner; // made when first needed (Planner)
         std::unique_ptr<std::once_flag> prepared[3];
         std::vector<float> advisedSpeeds; // the same, with roads an EV needs priced up (Nco)
         std::vector<float> evSpeeds;      // and at what an emergency vehicle can drive (Nco)
@@ -1481,7 +1484,12 @@ int main(int argc, char** argv) {
             std::ostringstream extra;
             extra << ",\"wallSeconds\":" << wall << ",\"trips\":" << trips.size() << ",\"completed\":" << totalCompleted
                   << ",\"unfinished\":" << unfinished << ",\"notStarted\":" << notStarted << ",\"noRoute\":" << totalFailedRoute
-                  << ",\"advised\":" << nco.advised << ",\"followedAdvice\":" << nco.followed << ",\"emergencyConflicts\":" << nco.conflicts
+                  << ",\"advised\":" << nco.advised << ",\"followedAdvice\":" << nco.followed << ",\"emergencyMeetings\":" << nco.met.size();
+            if (planner)
+                extra << ",\"plans\":" << planner->plans << ",\"planMs\":" << (planner->plans ? planner->planMs / planner->plans : 0.0) << ",\"worstPlanMs\":" << planner->worstMs
+                      << ",\"plannedRoutes\":" << planner->newRoutes << ",\"ordersSettled\":" << planner->ordersSettled
+                      << ",\"timeAgainstPlan\":" << (planner->arrivals ? planner->errorSum / planner->arrivals : 0.0);
+            extra
                   << ",\"redEntries\":" << traffic.redEntries << ",\"overtakes\":" << traffic.overtakes << ",\"laneChanges\":" << traffic.laneChanges
                   << ",\"maxOnRoad\":" << concurrency << ",\"untangled\":" << untangled;
             recorder->finish(simClock, signalModeToString(signalMode), extra.str(), checkpoint, [&](auto&& trip) {
@@ -1842,6 +1850,12 @@ int main(int argc, char** argv) {
                     redlights.reportEmergency(j, {c.je->fromWayId, c.je->movement, c.je->toWayId, c.je->arrDirX, c.je->arrDirY,
                                                   fv.cx, fv.cy, simClock + 5.0, simClock + 5.0}, simClock);
                 }
+            } else if (signalMode == SignalMode::Planner) {
+                if (planner)
+                    planner->greens(vehicles, redlights, nco.met, simClock, [&](const Vehicle& fv, const JunctionEdge& je) {
+                        redlights.reportEmergency(je.junctionIdx, {je.fromWayId, je.movement, je.toWayId, je.arrDirX, je.arrDirY,
+                                                                   fv.cx, fv.cy, simClock + 5.0, simClock + 5.0}, simClock);
+                    });
             } else if (signalMode != SignalMode::Default) {
                 const double PREEMPT_LEAD_SEC = 10.0;
                 const double PREEMPT_YELLOW_SEC = 5.0;
@@ -1926,7 +1940,7 @@ int main(int argc, char** argv) {
                 constexpr double DENSITY_CLEARANCE_SEC = 6.0;
                 for (auto& v : vehicles) {
                     if (!v.active || !v.autoDotOn || !v.nextJ) continue;
-                    if (signalMode == SignalMode::Nco && nco.headingFor(v, 250.0) >= 0) continue; // don't feed a road kept free for an EV
+                    if (advisesDrivers(signalMode) && nco.headingFor(v, 250.0) >= 0) continue; // don't feed a road kept free for an EV
                     const JunctionEdge& je = rg.junctionEdges[v.route[v.nextJ].edgeIndex];
                     autoWeights.addWait(je.junctionIdx, je.fromWayId, v.vehicleType, std::max(0.0, simClock - v.autoDotSince));
                 }
@@ -1939,11 +1953,18 @@ int main(int argc, char** argv) {
                     std::string next; double nextWeight = -1;
                     for (int vi : traffic.approaching(j)) {
                         const Vehicle& v = vehicles[vi];
-                        if (v.stopDist > std::max(15.0, v.speed * 4.0)) continue;
-                        const std::string& way = rg.junctionEdges[v.route[v.nextJ].edgeIndex].fromWayId;
+                        if (!v.nextJ || v.stopDist > std::max(15.0, v.speed * 4.0)) continue;
+                        const JunctionEdge& ahead = rg.junctionEdges[v.route[v.nextJ].edgeIndex];
+                        if (ahead.junctionIdx != j) continue; // has just taken another route
+                        const std::string& way = ahead.fromWayId;
                         if (way == jn.densityWay) { currentInUse = true; continue; }
                         double w = autoWeights.weightFor(j, way);
+                        if (signalMode == SignalMode::Planner && planner) w *= planner->owed(j, way);
                         if (w > nextWeight || (w == nextWeight && way < next)) { nextWeight = w; next = way; }
+                    }
+                    if (signalMode == SignalMode::Planner && planner && !jn.densityWay.empty()) {
+                        PreemptStatus ps = redlights.preemptStatus(j, simClock);
+                        planner->account(j, jn.densityWay, ps.phase == PreemptPhase::None ? jn.densityWay : ps.fromWayId, dt);
                     }
                     double held = jn.densitySince < 0 ? 1e9 : simClock - jn.densitySince;
                     bool change = !next.empty() && (jn.densityWay.empty() || !jn.densityPending.empty()
@@ -1978,6 +1999,7 @@ int main(int argc, char** argv) {
                     // that (phase 2), or any ordinary destination, ends the trip.
                     if (v.emergency && v.emergencyPhase == 1) {
                         v.incidentArrivalTime = simClock;
+                        if (planner) planner->arrived(v, simClock);
                         auto hit = depotNodeByAmenityId.find(v.homeAmenityId);
                         std::vector<RouteStep> toDepot;
                         std::string err;
@@ -2132,21 +2154,23 @@ int main(int argc, char** argv) {
                 if (!v.active || v.tripIdx != rr.tripIdx || v.routeIdx != rr.routeIdx || v.admitted || v.overtaking) continue;
                 if (rr.route.empty()) continue; // keep the existing route rather than strand the vehicle
                 if (rr.newCost >= rr.currentCost * (rr.advised ? 1.0 : REROUTE_IMPROVEMENT_FACTOR)) continue; // not worth the churn
-                v.route.resize(v.routeIdx + 1);
-                v.route.insert(v.route.end(), rr.route.begin(), rr.route.end());
+                v.takeRoute(rr.route);
             }
             reroutes.clear();
-            if (signalMode == SignalMode::Nco && simClock >= nextNcoAt) {
+            if (advisesDrivers(signalMode) && simClock >= nextNcoAt) {
                 nextNcoAt = simClock + 5.0;
-                nco.markRoutes(rg, vehicles, chainEdgeSpeedCount);
+                if (signalMode == SignalMode::Planner) {
+                    if (!planner) planner = std::make_unique<PlannerMode>(rg);
+                    planner->plan(vehicles, chainEdgeSpeedCount, router, pool, nco, simClock);
+                } else nco.markRoutes(rg, vehicles, chainEdgeSpeedCount);
                 advisedSpeeds = rg.chainEdgeLiveSpeed;
                 for (size_t i = 0; i < nco.wanted.size(); ++i) if (nco.wanted[i]) advisedSpeeds[i] *= 0.2f;
                 for (auto& v : vehicles) {
                     if (!v.active || v.emergency || v.externallyTracked || v.ncoTold || v.admitted || v.overtaking) continue;
                     int road = nco.headingFor(v, 400.0);
-                    if (road < 0 || nco.spare[road] <= 0) continue;
+                    if (road < 0 || nco.left(road) <= 0) continue;
                     v.ncoTold = true;
-                    nco.spare[road]--;
+                    nco.left(road)--;
                     nco.advised++;
                     if (hash01((uint32_t)v.id, 91) >= nco.comply) continue;
                     nco.followed++;
@@ -2158,7 +2182,7 @@ int main(int argc, char** argv) {
                     reroutes.push_back({(size_t)(&v - vehicles.data()), v.tripIdx, v.routeIdx, from, to, cost, 0.0, {}, true});
                 }
                 // Emergency vehicles look for a faster way too, each every 10 s.
-                for (auto& v : vehicles) {
+                if (signalMode == SignalMode::Nco) for (auto& v : vehicles) { // (the planner has seen to that itself)
                     if (!v.active || !v.emergency || v.externallyTracked || v.admitted || v.overtaking || simClock < v.nextRerouteAt) continue;
                     if (v.route[v.routeIdx].isJunction || v.routeIdx + 1 >= v.route.size()) continue;
                     v.nextRerouteAt = simClock + 10.0;

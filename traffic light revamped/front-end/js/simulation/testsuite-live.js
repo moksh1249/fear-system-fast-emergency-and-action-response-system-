@@ -13,7 +13,7 @@
   const params = new URLSearchParams(location.search);
   const run = params.get("run") || "";
   let sim = params.get("sim") || "";
-  const MODE = { default: "Fixed timings", emergency: "Fixed + emergency priority", density: "Adaptive + emergency priority", nco: "FEAR-NCO" };
+  const MODE = { default: "Fixed timings", emergency: "Fixed + emergency priority", density: "Adaptive + emergency priority", nco: "FEAR-NCO", planner: "FEAR-NCO full planner" };
   const ENGINE = { fear: "FEAR engine", sumo: "SUMO" };
   const SIZE = VehicleArt.SIZE;
   const TYPE_COLOUR = { car: "#4361ee", motorcycle: "#b5179e", bus: "#f77f00", truck: "#8a6d3b", ambulance: "#ef476f", firetruck: "#c1121f", police: "#118ab2" };

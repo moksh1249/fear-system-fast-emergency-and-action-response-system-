@@ -62,6 +62,36 @@ class Plan:
 class Planner:
     def __init__(self, net, spread=0.25, regret=True, wake=True, lead=-1.0, commit=True):
         self.net, self.spread, self.regret, self.wake, self.lead, self.commit = net, spread, regret, wake, lead, commit
+        self.rule_nodes = MAX_NODES  # steps the search by the usual rule may take
+        self.until = math.inf    # conflicts expected later than this are left for a later plan
+
+    # ---- what a road is like (the test suite's SUMO runs replace these for a real map: ../../sumo/city_planner.py) ----
+
+    def cars(self, ev, i, edge, state):
+        """Vehicles ahead of it along the i-th edge of its route."""
+        return ev.blocked if i == 0 else state.count.get(edge, 0)
+
+    def rate(self, edge):
+        """Vehicles per second leaving it on green."""
+        return SAT
+
+    def drive(self, ev, i, edge, cars):
+        """Seconds an EV needs along the i-th edge of its route with so many vehicles ahead."""
+        length = ev.dist if i == 0 else self.net.length[edge]
+        return length / self.speed(cars, length) * SLOWER[ev.lead]
+
+    def last_stretch(self, ev, state):
+        """Seconds from the last junction to the destination."""
+        last = ev.route[-1]
+        return (ev.dist if len(ev.route) == 1 else self.net.length[last]) / self.speed(state.count.get(last, 0), 200)
+
+    def waiting(self, v, state):
+        """Vehicles on the other approaches of a visit's junction, with the green they are owed."""
+        return sum(state.count.get(e, 0) + state.debt.get(e, 0.0) for e in self.net.into[v.node] if e != v.edge)
+
+    def near_green(self, ev):
+        """Seconds until it passes a green it already has."""
+        return ev.dist / V_EV + ev.blocked / SAT
 
     # ---- prediction ----
 
@@ -78,8 +108,7 @@ class Planner:
             for ev in evs.values():
                 t = now
                 for i, v in enumerate(visits[ev.id]):
-                    length = ev.dist if i == 0 else self.net.length[v.edge]
-                    ahead = ev.blocked if i == 0 else state.count.get(v.edge, 0)
+                    ahead = self.cars(ev, i, v.edge, state)
                     release = now
                     for node, a, b in before:
                         if node == v.node and b == ev.id and (a, node) in at:
@@ -87,16 +116,15 @@ class Planner:
                             release = max(release, first.arrive + LOST)
                             if self.wake:  # held up by the other's passage: the queue grows meanwhile
                                 ahead += state.inflow.get(v.edge, 0.1) * max(0.0, first.arrive - max(now, first.start))
-                    clear = LOST + ev.lead + ahead / SAT
-                    drive = length / self.speed(ahead, length) * SLOWER[ev.lead]
-                    arrive = max(t + drive, release + LOST + ahead / SAT)
+                    queue = ahead / self.rate(v.edge)
+                    clear = LOST + ev.lead + queue
+                    arrive = max(t + self.drive(ev, i, v.edge, ahead), release + LOST + queue)
                     start = max(release, arrive - clear)
                     if abs(arrive - v.arrive) > 0.5 or abs(start - v.start) > 0.5:
                         changed = True
                     v.arrive, v.start = arrive, start
                     t = arrive + 1.0
-                last = ev.route[-1]
-                finish[ev.id] = t + (ev.dist if len(ev.route) == 1 else self.net.length[last]) / self.speed(state.count.get(last, 0), 200)
+                finish[ev.id] = t + self.last_stretch(ev, state)
             if not changed:
                 return visits, finish
         return None
@@ -125,8 +153,7 @@ class Planner:
         cost = 0.0
         for vs in visits.values():
             for v in vs:
-                others = sum(state.count.get(e, 0) + state.debt.get(e, 0.0) for e in self.net.into[v.node] if e != v.edge)
-                cost += (v.arrive - v.start) * others / 60.0
+                cost += (v.arrive - v.start) * self.waiting(v, state) / 60.0
         cost += sum(CLASS_WEIGHT[evs[i].urgency] * (f - now) / 10.0 for i, f in finish.items())
         return (round(risk / RISK_STEP), cost)
 
@@ -144,14 +171,14 @@ class Planner:
                     if a.ev == b.ev or (node, a.ev, b.ev) in before or (node, b.ev, a.ev) in before or self.net.compatible(a, b):
                         continue
                     t = max(a.start, b.start)
-                    if a.start < b.arrive + LOST and b.start < a.arrive + LOST and t < when:
+                    if a.start < b.arrive + LOST and b.start < a.arrive + LOST and t < when and t < self.until:
                         found, when = (node, a, b), t
         return found
 
     def committed(self, now, evs, state):
         """Orders that can't change any more: switching back and forth costs
         a yellow each time, so a vehicle about to pass goes first."""
-        keep = [e for e in evs.values() if self.commit and e.served and len(e.route) > 1 and e.dist / V_EV + e.blocked / SAT < COMMIT]
+        keep = [e for e in evs.values() if self.commit and e.served and len(e.route) > 1 and self.near_green(e) < COMMIT]
         fixed = set()
         for a in keep:
             mine = Visit(a.id, self.net.head[a.route[0]], a.route[0], a.route[1])
@@ -172,7 +199,7 @@ class Planner:
 
     def search(self, now, evs, state, start, best, both):
         heap, count, nodes = [(0, 0, start)], 0, 0
-        while heap and nodes < MAX_NODES:
+        while heap and nodes < (MAX_NODES if both else self.rule_nodes):
             _, _, before = heapq.heappop(heap)
             got = self.schedule(now, evs, state, before)
             nodes += 1

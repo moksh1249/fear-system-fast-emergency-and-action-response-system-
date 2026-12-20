@@ -22,6 +22,9 @@ What happens:
         nco        FEAR-NCO: as density, but emergencies that need the same
                    junctions are planned together, and drivers are advised
                    to keep off their roads (--comply: the share who do)
+        planner    FEAR-NCO's full planner: the routes of all emergency
+                   vehicles and who goes first at every light on their way are
+                   settled together, with a search over the possible orders
      Every vehicle drives the real distance at its real speed. --speed only
      sets how fast the simulated clock runs against the wall clock: 1 = real
      time (18 hours), 2 = twice as fast, max = as fast as the computer allows.
@@ -72,6 +75,7 @@ sys.path.insert(0, os.path.join(HERE, "reports"))
 sys.path.insert(0, os.path.join(HERE, "sumo"))
 
 import generate_vehicles  # noqa: E402
+import grid_map  # noqa: E402
 import analyze  # noqa: E402
 import dashboard  # noqa: E402
 import days as multiday  # noqa: E402
@@ -97,6 +101,7 @@ MODES = {
     "emergency": "Fixed + emergency priority",
     "density": "Adaptive + emergency priority",
     "nco": "FEAR-NCO",
+    "planner": "FEAR-NCO full planner",
 }
 ENGINES = {"fear": "FEAR's engine", "sumo": "SUMO"}
 SUMO_RUN = os.path.join(HERE, "sumo", "sumo_run.py")
@@ -137,7 +142,7 @@ def parse_args():
                    help="most vehicles on the road at once; further trips wait to leave (default: no limit). "
                         "Without --trips-per-day, also plans as many trips as fill the road to this number")
     p.add_argument("--days", type=int, default=1, help="days to simulate, each with its own seed (default 1)")
-    p.add_argument("--city", type=str, help="city drawn on the map, or 'all' for the whole map")
+    p.add_argument("--city", type=str, help="city drawn on the map, 'all' for the whole map, or '5x5 grid' for a made-up town of 25 junctions with lights")
     p.add_argument("--speed", type=str, help="1, 2, 4 ... times real time, or 'max'")
     p.add_argument("--seeds", "--seed", type=str, default="",
                    help="seeds for the days, separated by commas (default: a new random one for every day)")
@@ -169,11 +174,13 @@ def fill_in_settings(args, map_data):
         raise SystemExit("trips per day, vehicles on the road and days must all be at least 1")
     if args.city is None:
         if interactive and cities:
-            print("Cities on the map: " + ", ".join(cities) + "   (or 'all' for the whole map)")
+            print("Cities on the map: " + ", ".join(cities) + "   (or 'all' for the whole map, or '5x5 grid')")
         default = cities[0] if len(cities) == 1 else "all"
-        args.city = ask("City", default, str) if interactive else default
+        args.city = ask("Area to simulate", default, str) if interactive else default
     if args.city.strip().lower() in ("all", "whole map", ""):
         args.city = None
+    elif grid_map.is_grid(args.city):
+        args.city = grid_map.NAME
     if args.speed is None:
         args.speed = ask("Simulation speed (1, 2, 4 ... times real time, or max)", "max", parse_speed) if interactive else 0.0
     else:
@@ -302,7 +309,7 @@ class EngineRun:
         else:
             argv = [sys.executable, SUMO_RUN, inputs["net"], trips_path, "--seed", str(seed % 2**31), "--threads", str(SUMO_THREADS)]
         argv += ["--sim-seconds", str(args.sim_seconds), "--signal-mode", mode, "--report", self.dir, "--comply", str(args.comply),
-                 "--checkpoint", str(60 * args.checkpoint)]
+                 "--target-scale", str(args.target_scale), "--checkpoint", str(60 * args.checkpoint)]
         if args.max_vehicles:
             argv += ["--concurrency", str(args.max_vehicles)]
         if args.speed > 0:
@@ -502,6 +509,7 @@ def extend_run(args):
     args.commute_share, args.incidents_per_hour = st["commuteShare"], st["incidentsPerHour"]
     args.modes, args.sim_seconds = st["modes"], st["simulatedHours"] * 3600
     args.engines, args.comply = st.get("engines") or ["fear"], st.get("comply", 0.5)
+    args.target_scale = st.get("targetScale", 1.0)
     needs_sumo(args.engines)
     for key in ("seed", "engine"):
         st.pop(key, None)
@@ -532,7 +540,13 @@ def new_run(args, started):
         raise SystemExit("--run-id may contain only letters, digits, '-', '_' and '.'")
     run_dir = os.path.join(RESULTS_DIR, run_id)
     os.makedirs(run_dir)
-    shutil.copyfile(MAP_PATH, os.path.join(run_dir, "map_data.json"))
+    map_copy = os.path.join(run_dir, "map_data.json")
+    args.target_scale = 1.0
+    if args.city == grid_map.NAME:
+        grid_map.write(map_copy)
+        args.target_scale = grid_map.TARGET_SCALE
+    else:
+        shutil.copyfile(MAP_PATH, map_copy)
     plan, used = [], set(args.seeds)
     for k in range(args.days):
         seed = args.seeds[k] if k < len(args.seeds) else new_seed(used)
@@ -546,6 +560,8 @@ def new_run(args, started):
         "day": f"05:00-{clock(args.sim_seconds)}", "vehicleMix": generate_vehicles.DEFAULT_VEHICLE_MIX,
         "modes": args.modes, "engines": args.engines, "comply": args.comply,
     }
+    if args.target_scale != 1:
+        settings["targetScale"] = args.target_scale
     if args.days == 1:
         settings["seed"] = plan[0][1]
     return run_dir, settings, plan
@@ -588,7 +604,7 @@ def run(args, run_dir, settings, plan, status):
         sumo_net.build(map_copy, net_dir)
         inputs["net"] = net_dir
     map_data = read_json(map_copy)
-    city = generate_vehicles.City(map_data, args.city)
+    city = generate_vehicles.City(map_data, None if args.city == grid_map.NAME else args.city)  # (the grid is all there is on its map)
 
     several = settings["days"] > 1
     folders = engine_folders(run_dir, args.engines)

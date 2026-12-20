@@ -6,7 +6,7 @@
 #testSuiteSection select { margin-bottom: 6px; }
 
 #testSuitePanel {
-  --ts-s1: #4361ee; --ts-s2: #f77f00; --ts-s3: #06a77d; --ts-s4: #b5179e;
+  --ts-s1: #4361ee; --ts-s2: #f77f00; --ts-s3: #06a77d; --ts-s4: #b5179e; --ts-s5: #8a5a00;
   position: absolute; inset: 0; z-index: 8;
   display: flex; flex-direction: column;
   background: var(--bg); color: var(--text);
@@ -58,6 +58,7 @@
 .ts-swatch.s2, .ts-fill.s2 { background: var(--ts-s2); }
 .ts-swatch.s3, .ts-fill.s3 { background: var(--ts-s3); }
 .ts-swatch.s4, .ts-fill.s4 { background: var(--ts-s4); }
+.ts-swatch.s5, .ts-fill.s5 { background: var(--ts-s5); }
 .ts-engine { margin: 16px 0 -4px; padding-top: 10px; border-top: 2px solid var(--border); font-weight: 700; }
 .ts-more { margin: 4px 0 12px; }
 .ts-more summary { cursor: pointer; font-weight: 700; padding: 4px 0; }
@@ -105,7 +106,7 @@
 
 .ts-viewbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .ts-viewbar select { width: auto !important; min-width: 240px; max-width: 520px; flex: 1; }
-.ts-viewbar select.ts-day, .ts-viewbar select.ts-engine-view { min-width: 150px; max-width: 230px; }
+.ts-viewbar select.ts-day { min-width: 150px; max-width: 230px; }
 .ts-viewbar [hidden] { display: none; }
 .ts-add { display: flex; gap: 8px; align-items: center; }
 #testSuitePanel .ts-add input { width: 64px; }

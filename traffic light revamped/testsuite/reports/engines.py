@@ -203,7 +203,7 @@ SCRIPT = r"""
 const SIGNALS = Object.keys(R.signals), sig = m => R.signals[m], base = SIGNALS[0];
 document.getElementById("subtitle").textContent = `${Math.round(R.trips).toLocaleString()} trips${R.days > 1 ? ` a day, ${R.days} days` : ""}, ${R.settings.city}, simulated on FEAR's own engine and on SUMO, the traffic simulator most published studies use.${R.settings.stoppedEarly || R.settings.day !== "05:00-23:00" ? ` Compared over ${R.settings.day}.` : ""}`;
 MODES.forEach(m => { const s = el("span", { class: "chip" }, document.getElementById("legend")); const k = el("span", { class: "key-box" }, s); k.style.background = col(m); s.append(label(m)); });
-const units = { share: [100, "%", 1], min: [1, " min", 2], "km/h": [1, " km/h", 1], h: [1, " h", 0] };
+const units = { share: [100, "%", 1], min: [1, " min", 2], "km/h": [1, " km/h", 1], h: [1, " h", 0], index: [1, "", 2] };
 const show = (v, u) => v == null ? "–" : fmt(v * units[u][0], units[u][2]) + units[u][1];
 const diff = (v, u) => v == null ? "–" : (Math.abs(v * units[u][0]) < 0.5 / 10 ** units[u][2] ? "" : v > 0 ? "+" : "−") + show(Math.abs(v), u);
 

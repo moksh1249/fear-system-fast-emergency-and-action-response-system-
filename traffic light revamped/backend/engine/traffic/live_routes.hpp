@@ -101,7 +101,11 @@ public:
 
     // Cheapest route from one node to another, or empty if none costs less than maxCost.
     std::vector<RouteStep> find(int start, int dest, double maxCost, Prices which, double* outCost) const {
-        const std::vector<double>& price = which == Prices::Live ? now_ : which == Prices::Advised ? advised_ : ev_;
+        return find(start, dest, maxCost, prices(which), outCost);
+    }
+    const std::vector<double>& prices(Prices which) const { return which == Prices::Live ? now_ : which == Prices::Advised ? advised_ : ev_; }
+    // The same at somebody's own prices (seconds per road), none below those last given to price().
+    std::vector<RouteStep> find(int start, int dest, double maxCost, const std::vector<double>& price, double* outCost) const {
         if (start == dest) return {};
         Work& w = work_;
         if (w.seen.size() != n_) { w.seen.assign(n_, 0); w.dist.resize(n_); w.est.resize(n_); w.from.resize(n_); w.edge.resize(n_); w.round = 0; }

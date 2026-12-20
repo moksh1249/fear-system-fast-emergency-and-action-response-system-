@@ -10,10 +10,13 @@
 //   - EVs may change route as traffic changes;
 //   - drivers heading for a crowded road an EV is about to use are advised to
 //     take another one (a share of them does), and signals stop feeding it.
-// Only used in this mode; the other three behave as before.
+// This is the light version: it decides junction by junction. planner_mode.hpp
+// has the study's full planner, which settles whole routes together.
 
 #include <algorithm>
 #include <cmath>
+#include <set>
+#include <tuple>
 #include <vector>
 
 #include "traffic_model.hpp"
@@ -33,13 +36,15 @@ public:
     static constexpr double HORIZON = 120.0; // s of an EV's route kept free
     static constexpr double CROWDED = 0.3;   // share of a road's room in use above which drivers are advised to avoid it
     double comply = 0.5;                     // share of drivers who follow the advice
-    long long advised = 0, followed = 0, conflicts = 0, reordered = 0;
+    long long advised = 0, followed = 0;
+    std::set<std::tuple<int, int, int>> met; // junction and the two EVs that needed it at once from different roads
 
     // Urgency by published shares of calls (63.6 / 23.2 / 13.3 %) and the
     // response targets that go with them, 8 / 12 / 16 minutes (arXiv 2109.03210).
     // On the way back it counts as the least urgent.
     static int urgencyOf(int id) { double h = hash01((uint32_t)id, 77); return h < 0.636 ? 1 : h < 0.868 ? 2 : 3; }
-    static double targetSec(int urgency) { return 60.0 * (4 + 4 * urgency); }
+    inline static double targetScale = 1.0; // smaller on the test suite's 5x5 grid, whose ways are short
+    static double targetSec(int urgency) { return targetScale * 60.0 * (4 + 4 * urgency); }
     static int urgency(const Vehicle& v) { return v.emergencyPhase == 2 ? 3 : urgencyOf(v.id); }
     static double deadline(const Vehicle& v) {
         return v.emergencyPhase == 2 ? v.incidentArrivalTime + targetSec(3) : v.dispatchTime + targetSec(urgencyOf(v.id));
@@ -70,8 +75,13 @@ public:
         for (const auto& c : calls) clash = clash || c.je->fromWayId != calls[0].je->fromWayId;
         if (!clash) return 0;
         for (size_t i = 0; i < calls.size(); ++i)
+            for (size_t k = 0; k < i; ++k)
+                if (calls[i].je->fromWayId != calls[k].je->fromWayId) {
+                    auto [a, b] = std::minmax(vehicles[calls[i].slot].id, vehicles[calls[k].slot].id);
+                    met.insert({calls[i].je->junctionIdx, a, b});
+                }
+        for (size_t i = 0; i < calls.size(); ++i)
             if (calls[i].je->fromWayId == served && calls[i].eta < COMMIT) return i;
-        conflicts++;
         std::vector<size_t> order(std::min<size_t>(calls.size(), 5));
         for (size_t i = 0; i < order.size(); ++i) order[i] = i;
         size_t best = 0; double bestRisk = 1e30;
@@ -86,7 +96,6 @@ public:
             }
             if (total < bestRisk - 1e-9) { bestRisk = total; best = order[0]; }
         } while (std::next_permutation(order.begin(), order.end()));
-        if (best != 0) reordered++;
         return best;
     }
 
@@ -111,10 +120,13 @@ public:
 
     std::vector<char> wanted;     // per road piece: an EV needs it within HORIZON and it is crowded
     std::vector<int> spare;       // how many drivers should still be turned away from it
+    std::vector<int> group;       // planner_mode.hpp: `spare` counts for whole stretches, this is the stretch of each piece
+    int& left(int road) { return spare[group.empty() ? road : group[road]]; }
 
     void markRoutes(const RoadGraph& rg, const std::vector<Vehicle>& vehicles, const std::vector<int>& onEdge) {
         wanted.assign(rg.chainEdges.size(), 0);
         spare.assign(rg.chainEdges.size(), 0);
+        group.clear();
         double share = (followed + 1.0) / (advised + 2.0); // learned from how many followed so far
         for (const auto& v : vehicles) {
             if (!v.active || !v.emergency || v.route.empty()) continue;

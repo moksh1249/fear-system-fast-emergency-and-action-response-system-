@@ -135,7 +135,7 @@ const cards = [];
 const mapsEl = document.getElementById("maps");
 D.modes.forEach((m, mi) => {
   const card = document.createElement("div"); card.className = "card"; mapsEl.appendChild(card);
-  const h = document.createElement("h2"); const k = document.createElement("span"); k.className = "key-box"; k.style.background = `var(--series-${["default", "emergency", "density", "nco"].indexOf(m.key) + 1 || mi + 1})`; h.append(k, m.label); card.appendChild(h);
+  const h = document.createElement("h2"); const k = document.createElement("span"); k.className = "key-box"; k.style.background = `var(--series-${["default", "emergency", "density", "nco", "planner"].indexOf(m.key) + 1 || mi + 1})`; h.append(k, m.label); card.appendChild(h);
   const cv = document.createElement("canvas"); cv.setAttribute("role", "img"); cv.setAttribute("aria-label", "Traffic map: " + m.label); card.appendChild(cv);
   const total = document.createElement("div"); total.className = "total"; card.appendChild(total);
   const table = document.createElement("table"); card.appendChild(table);
@@ -267,7 +267,7 @@ function hover(e, x, y, tol) {
   D.modes.forEach((m, mi) => {
     const v = best.j != null ? jctVal(mi, best.j, bin) : wayVal(mi, best.w, bin, view !== "all");
     const r = document.createElement("div"); r.className = "r";
-    const k = document.createElement("span"); k.className = "key-line"; k.style.background = `var(--series-${["default", "emergency", "density", "nco"].indexOf(m.key) + 1 || mi + 1})`;
+    const k = document.createElement("span"); k.className = "key-line"; k.style.background = `var(--series-${["default", "emergency", "density", "nco", "planner"].indexOf(m.key) + 1 || mi + 1})`;
     const b = document.createElement("b"); b.textContent = fmt(v);
     const n = document.createElement("span"); n.className = "n"; n.textContent = m.label;
     r.append(k, b, n); tip.appendChild(r);
@@ -294,7 +294,7 @@ def write(run_dir, modes=None, labels=None):
         with open(results_path, encoding="utf-8") as f:
             labels = {m: v["label"] for m, v in json.load(f)["modes"].items()}
     if modes is None:
-        modes = [m for m in ("default", "emergency", "density", "nco") if os.path.exists(os.path.join(run_dir, m, "heat.bin"))]
+        modes = [m for m in ("default", "emergency", "density", "nco", "planner") if os.path.exists(os.path.join(run_dir, m, "heat.bin"))]
     names = MapNames(run_dir)
     loaded = [(m, *load_heat(os.path.join(run_dir, m))) for m in modes]
     if not loaded:

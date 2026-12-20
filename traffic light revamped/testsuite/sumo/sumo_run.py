@@ -6,8 +6,8 @@ same report files as FEAR's own engine, so everything in reports/ reads both.
 
 run_suite.py starts one of these per signal mode. SUMO moves the vehicles with
 its own driver models; this program plays the traffic-light controller and, in
-nco mode, the coordination centre, with the rules of the engine's redlights.hpp,
-sim_engine.cpp and nco.hpp:
+the two FEAR-NCO modes, the coordination centre, with the rules of the engine's redlights.hpp,
+sim_engine.cpp, nco.hpp and planner_mode.hpp:
 
   default    the fixed timings drawn on the map
   emergency  the same, and green for an emergency vehicle 10 s before it arrives
@@ -15,6 +15,9 @@ sim_engine.cpp and nco.hpp:
   nco        density signals, green as early as the queue and the deadline call
              for, junctions shared between emergencies by lowest total risk, new
              routes every 10 s and advice to drivers to keep their road free
+  planner    as nco, but the study's full planner settles the routes of all
+             emergency vehicles and who goes first at every light on their way
+             together, every 5 s (city_planner.py)
 
 What differs from FEAR's engine: SUMO's drivers keep to lanes (no squeezing
 past in between), each light changes through 3 s of yellow and 1 s of red
@@ -37,9 +40,10 @@ import time
 import xml.etree.ElementTree as ET
 from array import array
 from collections import defaultdict
-from itertools import permutations
+from itertools import combinations, permutations
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import city_planner  # noqa: E402
 import sumo_net  # noqa: E402
 
 SUMO = sumo_net.sumo_home()
@@ -127,13 +131,15 @@ class EV:
     def leg(self):
         return self.route[self.i:self.turn] if self.arrived is None else self.route[self.i:]
 
+    target_scale = 1.0  # smaller on the 5x5 grid, whose ways are short
+
     def urgency(self):
         return urgency_of(self.id) if self.arrived is None else 3
 
     def deadline(self):
         if self.arrived is None:
-            return self.trip.due + 60.0 * (4 + 4 * urgency_of(self.id))
-        return self.arrived + 60.0 * 16
+            return self.trip.due + self.target_scale * 60.0 * (4 + 4 * urgency_of(self.id))
+        return self.arrived + self.target_scale * 60.0 * 16
 
 
 def lateness(ev, now, finish):
@@ -308,11 +314,15 @@ class Run:
                 self.into[v["to"]].append(e)
         self.depot = {x["id"]: d["at"].get(x["nodeId"]) for x in self.meta.get("depots", [])}
         self.lights = {j: Light(j, v) for j, v in d["lights"].items()}
-        self.following = self.mode in ("density", "nco")
+        self.following = self.mode in ("density", "nco", "planner")
+        self.advising = self.mode in ("nco", "planner")
+        EV.target_scale = a.target_scale
         self.live = {e: v["speed"] for e, v in self.edges.items()}  # smoothed speed of the traffic on each road
         self.on_edge = {}
         self.evs, self.response, self.no_route = {}, {}, set()
-        self.stats = dict(advised=0, followedAdvice=0, emergencyConflicts=0, reordered=0)
+        self.stats = dict(advised=0, followedAdvice=0)
+        self.met = set()  # (junction, two emergency vehicles that needed it at once from different roads)
+        self.way_out = {}  # emergency call: seconds its first route to the incident takes on empty roads
         # heat map: the engine's layout
         self.bins = max(1, math.ceil(a.sim_seconds / BIN_SEC))
         self.way_no = {w: i for i, w in enumerate(d["ways"])}
@@ -325,6 +335,7 @@ class Run:
         self.told, self.kept_out = set(), set()
         self.weights, self.present = {}, {}
         self.now = dict(n=0, kmh=0.0, crawling=0, stopped=0)
+        self.planner = city_planner.CityPlanner(self) if self.mode == "planner" else None
 
     # ---- routes (for emergency vehicles and advised drivers; the rest use SUMO's) ----
 
@@ -397,6 +408,7 @@ class Run:
         self.con.route.add(key, out + back)
         self.con.vehicle.add(key, key, t.type, departLane="best")
         self.evs[t.id] = EV(t, out, back)
+        self.way_out[t.id] = min(ways)[0]
         return True
 
     # ---- what is going on ----
@@ -517,6 +529,8 @@ class Run:
             if ev.arrived is None and (ev.i >= ev.turn or ev.i == ev.turn - 1 and (
                     ev.crossing or ev.pos > self.edges[ev.route[ev.i]]["length"] - 5.0)):
                 ev.arrived = t
+                if self.planner:
+                    self.planner.arrived(ev, t)
                 self.response[ev.id] = t - ev.trip.due
             alive.append(ev)
         return alive
@@ -571,11 +585,11 @@ class Run:
         """Of several emergency vehicles that need one junction: who leads the order with the least total risk."""
         if len({c[2] for c in calls}) == 1:
             return calls[0]
+        self.met.update((light.j, *sorted((a[1], b[1]))) for a, b in combinations(calls, 2) if a[2] != b[2])
         if t < light.hold_until:
             for c in calls:
                 if c[2] == light.hold_way and c[0] < 12.0:
                     return c
-        self.stats["emergencyConflicts"] += 1
         best, best_risk = None, math.inf
         for order in permutations(calls[:5]):
             total, free, way = 0.0, 0.0, None
@@ -585,7 +599,6 @@ class Run:
                 free, way = at, w
             if total < best_risk - 1e-9:
                 best, best_risk = order[0], total
-        self.stats["reordered"] += best is not calls[0]
         return best
 
     # ---- nco: new routes and advice ----
@@ -600,17 +613,21 @@ class Run:
             cost, path = self.fastest(leg[0], [leg[-1]], self.ev_cost, 0.85 * now)
             if not path:
                 continue
-            route = [leg[0]] + path + (ev.route[ev.turn:] if ev.arrived is None else [])
-            try:
-                self.con.vehicle.setRoute(str(ev.id), route)
-            except traci.TraCIException:
-                continue  # it has just passed the turn
-            ev.route, ev.i = route, 0
-            ev.turn = len(path) + 1 if ev.arrived is None else 0
+            self.take_route(ev, [leg[0]] + path)
 
-    def advise(self, evs):
-        """Asks drivers to avoid crowded roads an emergency vehicle needs within two minutes."""
-        share = (self.stats["followedAdvice"] + 1.0) / (self.stats["advised"] + 2.0)
+    def take_route(self, ev, leg):
+        """Sends it another way: the road pieces from the present one on. False if it has just passed the turn."""
+        route = leg + (ev.route[ev.turn:] if ev.arrived is None else [])
+        try:
+            self.con.vehicle.setRoute(str(ev.id), route)
+        except traci.TraCIException:
+            return False
+        ev.route, ev.i = route, 0
+        ev.turn = len(leg) if ev.arrived is None else 0
+        return True
+
+    def crowded_ahead(self, evs):
+        """The crowded roads emergency vehicles need within two minutes, with how many vehicles too many are on each."""
         wanted = {}
         for ev in evs:
             s = 0.0
@@ -621,13 +638,25 @@ class Run:
                 v = self.edges[e]
                 over = len(self.on_edge.get(e, ())) - 0.3 * max(1.0, v["length"] * v["lanes"] / 7.0)
                 if e not in wanted and over > 0 and self.live[e] < 0.5 * v["speed"]:
-                    wanted[e] = math.ceil(over / share)
+                    wanted[e] = over
+        return [((e,), over) for e, over in wanted.items()]
+
+    def advise(self, stretches):
+        """Asks drivers to avoid these stretches of road: [(pieces, vehicles too many)]."""
+        share = (self.stats["followedAdvice"] + 1.0) / (self.stats["advised"] + 2.0)  # learned from how many followed so far
+        wanted, parts = set(), []
+        for pieces, over in stretches:
+            pieces = [e for e in pieces if e not in wanted]
+            wanted.update(pieces)
+            parts.append((pieces, math.ceil(over / share)))
         self.kept_out = set()
 
         def cost(e):
             return self.live_cost(e) * (5.0 if e in wanted else 1.0)
 
-        for road, spare in wanted.items():
+        spare = 0
+        for road, quota in ((e, quota if not k else None) for pieces, quota in parts for k, e in enumerate(pieces)):
+            spare = spare if quota is None else quota  # (shared by the pieces of a stretch)
             back, seen = [(0.0, road)], {road}  # the roads leading to it, up to 400 m back
             while back:
                 d, e = back.pop()
@@ -740,17 +769,26 @@ class Run:
                 self.moved_on += got[V.VAR_TELEPORT_STARTING_VEHICLES_NUMBER]
                 evs = self.follow_evs(t) if self.evs else []
                 if t % every == 0:
-                    self.look(t, every, self.mode == "nco" or bool(evs))
+                    self.look(t, every, self.advising or bool(evs))
                     if self.following:
                         for j, light in self.lights.items():
-                            light.serve(t, self.weights.get(j, {}), self.present.get(j, ()))
-                if evs and self.mode != "default":
+                            weights = self.weights.get(j, {})
+                            if self.planner:
+                                self.planner.account(light, t, every)
+                                weights = self.planner.owed(j, weights)
+                            light.serve(t, weights, self.present.get(j, ()))
+                if self.planner:
+                    for j, way in self.planner.greens(evs, t).items():
+                        self.lights[j].hold(way, t)
+                elif evs and self.mode != "default":
                     self.give_way(evs, t)
-                if self.mode == "nco" and t % 5 == 0:
+                if self.advising and t % 5 == 0:
                     self.kept_out = set()
-                    if evs:
+                    if self.planner:
+                        self.advise(self.planner.step(evs, t))
+                    elif evs:
                         self.reroute_evs(evs, t)
-                        self.advise(evs)
+                        self.advise(self.crowded_ahead(evs))
                 if t % 60 == 0:
                     n, held = self.now, added - departed + len(waiting)
                     series.write(f"{t},{n['n']},{held},{n['kmh']:.2f},{n['crawling']},{n['stopped']},{arrived},{len(evs)}\n")
@@ -791,6 +829,7 @@ class Run:
             def row(t, status, depart=-1.0, arrive=-1.0, dist=0.0, free=0.0, stops=0):
                 counts[status] += 1
                 i = t.id
+                free = self.way_out.get(i, free)
                 f.write(f"{i},{t.type},{t.purpose},{t.person},{t.due:.1f},{depart:.1f},{arrive:.1f},{status},{dist:.0f},{free:.1f},{self.crawled.get(i, 0.0):.1f},"
                         f"{self.stood.get(i, 0.0):.1f},{self.red.get(i, 0.0):.1f},{stops},{self.response.get(i, -1.0):.1f},{urgency_of(i) if t.home is not None else 0}\n")
 
@@ -830,7 +869,7 @@ class Run:
         with open(path("summary.tmp"), "w", encoding="utf-8") as f:
             json.dump({"engine": "sumo", "signalMode": self.mode, "simSeconds": float(until), "binSec": float(BIN_SEC), "bins": self.bins,
                        "wallSeconds": round(wall, 1), "trips": len(self.trips), "completed": counts["done"], "unfinished": counts["unfinished"],
-                       "notStarted": counts["notStarted"], "noRoute": counts["noRoute"], **self.stats, "maxOnRoad": a.concurrency or None,
+                       "notStarted": counts["notStarted"], "noRoute": counts["noRoute"], **self.stats, "emergencyMeetings": len(self.met), **(self.planner.summary() if self.planner else {}), "freeToIncident": True, "maxOnRoad": a.concurrency or None,
                        "untangled": self.moved_on, **({"checkpoint": True} if checkpoint else {}),
                        "heat": {"ways": list(self.way_no), "wayValues": ["vehicleSec", "slowVehicleSec"], "junctions": junctions,
                                 "layout": "float32: ways x bins x wayValues, then junctions x bins (queuing vehicle-seconds), then junctions x bins (vehicles through)"}},
@@ -861,10 +900,11 @@ def main():
     p.add_argument("net", help="folder written by sumo_net.py")
     p.add_argument("trips", help="vehicles.json from generate_vehicles.py")
     p.add_argument("--report", required=True)
-    p.add_argument("--signal-mode", choices=("default", "emergency", "density", "nco"), default="default")
+    p.add_argument("--signal-mode", choices=("default", "emergency", "density", "nco", "planner"), default="default")
     p.add_argument("--sim-seconds", type=float, default=64800)
     p.add_argument("--concurrency", type=int, default=0, help="most vehicles on the road at once (0 = no limit)")
-    p.add_argument("--comply", type=float, default=0.5, help="share of drivers who follow advice (nco)")
+    p.add_argument("--comply", type=float, default=0.5, help="share of drivers who follow advice (nco, planner)")
+    p.add_argument("--target-scale", type=float, default=1.0, help="response targets as a share of 8, 12 and 16 minutes")
     p.add_argument("--pace", type=float, default=0.0, help="times real time (0 = as fast as possible)")
     p.add_argument("--threads", type=int, default=1)
     p.add_argument("--checkpoint", type=float, default=600, help="save the report so far every so many seconds of real time")

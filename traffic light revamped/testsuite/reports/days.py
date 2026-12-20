@@ -96,6 +96,8 @@ def combine(run_dir, settings):
                 top = pick(todays.values())
                 for m, v in todays.items():
                     row["modes"][m]["bestDays"] += v == top
+        if not row["modes"]:
+            continue  # days analysed before this was measured
         for m in modes[1:]:
             diff = [values[m][k] - values[modes[0]][k] for k in values[m] if k in values[modes[0]]]
             if not diff:
@@ -135,7 +137,7 @@ def combine(run_dir, settings):
         "emergencyCalls": significance.pool_calls([r["significance"] for _, r in days if "significance" in r], modes),
         "definitions": {
             **{k: analyze.DEFINITIONS[k] for k in ("Trip time", "Delay", "Congestion time", "Red-light wait", "Wait to leave",
-                                                   "Vehicle-hours lost", "Response time")},
+                                                   "Vehicle-hours lost", "Response time", "Response target", "Travel time index", "Corrected p")},
             "± after an average": "How much single days differ from the average (one standard deviation).",
             "Difference": "Each mode minus the first one on the same day, averaged over the days, with its 95% confidence margin. "
                           "\"Clear\" means the margin does not reach zero, so the days agree that the mode really is better or worse. "
@@ -184,8 +186,8 @@ BODY = r"""
 
 SCRIPT = r"""
 const tr = R.testRun, st = R.settings, DAYS = R.days, N = DAYS.length;
-const unitFmt = { share: v => fmt(v * 100) + "%", min: v => fmt(v) + " min", "km/h": v => fmt(v) + " km/h", h: v => fmt(v, 0) + " h" };
-const bare = { share: v => fmt(v * 100) + " points", min: v => fmt(v) + " min", "km/h": v => fmt(v) + " km/h", h: v => fmt(v, 0) + " h" };
+const unitFmt = { share: v => fmt(v * 100) + "%", min: v => fmt(v) + " min", "km/h": v => fmt(v) + " km/h", h: v => fmt(v, 0) + " h", index: v => fmt(v, 2) };
+const bare = { share: v => fmt(v * 100) + " points", min: v => fmt(v) + " min", "km/h": v => fmt(v) + " km/h", h: v => fmt(v, 0) + " h", index: v => fmt(v, 2) };
 const days = n => n === 1 ? "1 day" : n + " days";
 document.getElementById("title").textContent = `${days(N)} of traffic, from ${tr.startedAt.replace("T", " ")}`;
 document.getElementById("subtitle").textContent = `Simulated ${st.day} on ${N === 1 ? "one day" : "each of " + days(N)}${N < st.days ? ` (of ${st.days} planned)` : ""}, under each signal-control mode.`;
@@ -251,9 +253,12 @@ document.getElementById("avgnote").textContent = N > 1
 // ---- emergency calls of all days ----
 if ((R.emergencyCalls || []).length) {
   const s = (v, d = 2) => v == null ? "–" : (v > 0 ? "+" : v < 0 ? "−" : "") + fmt(Math.abs(v), d);
-  tableCard("calls", "Emergency response, call by call", `All days together: the same ${R.emergencyCalls[0].pairs.toLocaleString()} calls under both modes, in minutes. p is the chance of a difference this big if the two were really the same.`,
-    ["", "Difference", "95% range", "p", ""], R.emergencyCalls.map(c => [`${label(c.mode)} minus ${label(c.against)}`, s(c.mean), c.low == null ? "–" : `${s(c.low)} to ${s(c.high)}`,
-      c.p == null ? "too few" : c.p < 0.001 ? "<0.001" : c.p.toFixed(3), c.p == null ? "too few to say" : c.p >= 0.05 ? "not clear" : { text: c.mean < 0 ? "faster" : "slower", best: c.mean < 0 }]));
+  tableCard("calls", "Emergency response, call by call", `All days together: the same ${R.emergencyCalls[0].pairs.toLocaleString()} calls under both modes, in minutes. p is the chance of a difference this big if the two were really the same; the corrected p allows for comparing two measures.`,
+    ["", "", "Difference", "95% range", "p", "Corrected p", ""], R.emergencyCalls.flatMap(c => [["Response, min", c, "faster", "slower"], ["Past their target, % points", c.missed, "fewer", "more"]].filter(x => x[1]).map(([what, v, good, bad]) => {
+      const p = x => x == null ? "too few" : x < 0.001 ? "<0.001" : x.toFixed(3), sure = v.sure ?? v.p;
+      return [`${label(c.mode)} minus ${label(c.against)}`, what, s(v.mean), v.low == null ? "–" : `${s(v.low)} to ${s(v.high)}`, p(v.p), p(v.sure),
+        v.p == null ? "too few to say" : sure >= 0.05 ? "not clear" : { text: v.mean < 0 ? good : bad, best: v.mean < 0 }];
+    })));
 }
 
 // ---- day by day ----

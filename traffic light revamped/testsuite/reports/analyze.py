@@ -14,6 +14,9 @@ Definitions used throughout (also shown on the dashboard):
   hours lost         delay of arrived trips + congestion time of trips still
                      driving at the end + all waiting to leave, in vehicle-hours
   response time      emergency call to the vehicle reaching the incident
+  research measures  those of the FEAR-NCO study (testsuite/research/): emergencies
+                     past their target, time past it, response against an empty
+                     road; and the travel time indexes traffic studies use
 """
 
 import csv
@@ -47,8 +50,17 @@ DEFINITIONS = {
                            "reverse or squeeze past. SUMO does the same after 5 minutes (it calls it teleporting).",
     "Same trips": "Trips that arrived in every mode. Comparing only these is fair: a mode that lets more trips finish also finishes harder ones.",
     "95% range": "Where the real average difference most likely lies, from resampling the day's half hours (trips) or calls (emergencies).",
-    "p": "The chance of seeing a difference this big if the two modes were really the same. Below 0.05 is usually called significant. "
-         "With many comparisons, about 1 in 20 falls below 0.05 by luck alone.",
+    "Response target": "8 minutes for the most urgent calls, 12 for the second and 16 for the third level, as in the FEAR-NCO study; a third of that on the 5x5 grid, where the ways are short. "
+                       "A call still waiting at the end counts once its target has passed.",
+    "Time past the target": "Minutes by which a call missed its target, 0 if it did not, averaged over all calls.",
+    "Response against an empty road": "All response times together, divided by the time the quickest routes take at the speed limit on empty roads. "
+                                      "Below 1 is possible: a vehicle may find a better way on the road.",
+    "Travel time index": "Trip time divided by the time the same route takes on empty roads. 1.3 means 30% longer than without traffic.",
+    "Planning time index": "The travel time index that 95% of trips stay below: the time to allow for being on time 19 times out of 20. Trips of a minute or more.",
+    "Buffer index": "How much more time than the average that is, as a share of the average. Lower means more predictable trips.",
+    "Two emergencies at one junction": "How often two emergency vehicles needed the same lights from different roads at once. Counted under FEAR-NCO, which decides who goes first.",
+    "p": "The chance of seeing a difference this big if the two modes were really the same. Below 0.05 is usually called significant.",
+    "Corrected p": "With a dozen measures compared, one can fall below 0.05 by luck. This p allows for that (Holm's method), and a difference is only called better or worse if it stays below 0.05.",
 }
 
 
@@ -82,7 +94,7 @@ def read_trips(path):
                 "due": float(row["dueSec"]), "depart": float(row["departSec"]), "arrive": float(row["arriveSec"]),
                 "status": row["status"], "dist": float(row["distanceM"]), "free": float(row["freeFlowSec"]),
                 "crawl": float(row["crawlSec"]), "stopped": float(row["stoppedSec"]), "red": float(row["redWaitSec"]),
-                "stops": int(row["stops"]), "response": float(row["responseSec"]),
+                "stops": int(row["stops"]), "response": float(row["responseSec"]), "urgency": int(row.get("urgency") or 0),
             })
     return out
 
@@ -199,7 +211,9 @@ def bottlenecks(mode_dir, names, top=10):
                           "x": round(info["x"]), "y": round(info["y"]), "queueVehicleHours": round(q / 3600, 1),
                           "worstAt": clock(peak * bin_sec), "worstQueueVehicles": round(jct[base + peak] / bin_sec, 1)})
     junctions.sort(key=lambda r: -r["queueVehicleHours"])
+    longest = max(junctions, key=lambda r: r["worstQueueVehicles"], default=None)
     return {"roads": roads[:top], "junctions": junctions[:top],
+            "longestQueue": longest and {"vehicles": longest["worstQueueVehicles"], "name": longest["name"], "at": longest["worstAt"]},
             "totalQueueVehicleHours": round(sum(j["queueVehicleHours"] for j in junctions), 1)}
 
 
@@ -225,6 +239,7 @@ def summarize_mode(all_trips, series, summary, sim_seconds):
     delay = [max(0.0, t["arrive"] - t["depart"] - t["free"]) for t in done]
     wait_leave = [t["depart"] - t["due"] for t in started] + [sim_seconds - t["due"] for t in trips if t["status"] == "notStarted"]
     unfinished = [t for t in trips if t["status"] == "unfinished"]
+    index = [(t["arrive"] - t["depart"]) / t["free"] for t in done if t["free"] >= 60]  # on very short trips a second decides
     hours_lost = (sum(delay) + sum(t["crawl"] for t in unfinished) + sum(max(0.0, w) for w in wait_leave)) / 3600
     km = sum(t["dist"] for t in trips) / 1000
 
@@ -284,6 +299,9 @@ def summarize_mode(all_trips, series, summary, sim_seconds):
         "avgStops": r1(mean([t["stops"] for t in done])) if done else None,
         "avgWaitToLeaveMin": r1(mean([max(0.0, w) for w in wait_leave]) / 60) if wait_leave else None,
         "avgSpeedKmh": r1(sum(t["dist"] for t in done) / max(1, sum(travel)) * 3.6),
+        "travelTimeIndex": r1(sum(travel) / max(1.0, sum(t["free"] for t in done))) if done else None,
+        "planningTimeIndex": r1(pct(index, 95)),
+        "bufferIndex": r1(pct(index, 95) / mean(index) - 1) if index else None,
         "vehicleKm": round(km),
         "hoursLost": round(hours_lost, 1),
         "peakOnRoad": max(series["onRoad"]) if series["onRoad"] else 0,
@@ -294,7 +312,8 @@ def summarize_mode(all_trips, series, summary, sim_seconds):
         "emergency": emergency,
         "series": series,
         "engine": {k: summary.get(k) for k in ("wallSeconds", "redEntries", "overtakes", "laneChanges", "simSeconds", "untangled",
-                                                    "advised", "followedAdvice", "emergencyConflicts")},
+                                                    "advised", "followedAdvice", "emergencyMeetings",
+                                                    "plans", "planMs", "worstPlanMs", "plannedRoutes", "ordersSettled", "timeAgainstPlan")},
     }
 
 
@@ -307,9 +326,11 @@ KEY_METRICS = [
     ("avgRedWaitMin", "Average red-light wait per trip", "min", "low"),
     ("avgWaitToLeaveMin", "Average wait to leave", "min", "low"),
     ("avgSpeedKmh", "Average speed of arrived trips", "km/h", "high"),
+    ("travelTimeIndex", "Travel time index", "index", "low"),
     ("hoursLost", "Vehicle-hours lost", "h", "low"),
     ("emergency.avgResponseMin", "Average emergency response", "min", "low"),
     ("emergency.p90ResponseMin", "Emergency response, slowest 10%", "min", "low"),
+    ("emergency.missedShare", "Emergencies past their target", "share", "low"),
 ]
 
 
@@ -343,12 +364,15 @@ def analyze(run_dir, modes, labels, settings, demand, started, finished, wall_se
         res["label"] = labels[m]
         res["bottlenecks"] = bottlenecks(d, names)
         per_mode[m] = res
-        took[m], called[m] = significance.Trips(trips), significance.calls(trips, sim_seconds)
+        took[m], called[m] = significance.Trips(trips), significance.calls(trips, sim_seconds, summary.get("engine") != "sumo" or summary.get("freeToIncident", False))
         del trips
 
     # The same trips, arrived in every mode: a like-for-like comparison.
-    sure = significance.compare(took, called, modes)
+    sure = significance.compare(took, called, modes, settings.get("targetScale", 1.0))
     same = sure["sameTrips"]
+    for m in modes:
+        missed = sure["perMode"][m]["missed"]
+        per_mode[m]["emergency"]["missedShare"] = missed and round(missed["mean"] / 100, 4)
     paired = {"trips": same["trips"], "avgTripMin": {m: same["modes"][m]["tripMin"] if m in same["modes"] else None for m in modes}}
 
     best = {}

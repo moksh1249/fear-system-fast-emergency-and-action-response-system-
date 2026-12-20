@@ -4,12 +4,12 @@ neo-brutalist style (front-end/css/style.css) - cream page, thick ink borders,
 hard offset shadows, Space Grotesk - with chart colours that pass the
 colour-blindness and contrast checks on both the light and the dark page.
 
-Mode colours (the project's own blue, orange and green, and magenta for
-FEAR-NCO):
-  light page  #4361ee  #f77f00  #06a77d  #b5179e   (orange is under 3:1 on white, so
+Mode colours (the project's own blue, orange and green, magenta for
+FEAR-NCO and brown for its full planner):
+  light page  #4361ee  #f77f00  #06a77d  #b5179e  #8a5a00   (orange is under 3:1 on white, so
                                            every chart also has a table view
                                            and a legend)
-  dark page   #6b83f2  #e8730a  #05a87d  #d04fc0   (checked against #1a1a2e)
+  dark page   #6b83f2  #e8730a  #05a87d  #d04fc0  #946000   (checked against #1a1a2e)
 Colours of the two engines, where those are what is compared:
   light page  #7209b7  #a67c00      dark page  #b56cf0  #b08a00
 """
@@ -36,7 +36,7 @@ CSS = r"""
   --page: #f5f0e8; --band: #faf3e0; --surface-1: #ffffff; --ink: #1a1a2e; --shadow: #1a1a2e;
   --text-primary: #1a1a2e; --text-secondary: #5f5870; --grid: #e6dfd2; --axis: #1a1a2e;
   --accent: #4361ee; --highlight: #ffd166; --good: #0a7a50; --danger: #ef476f; --road: #d8d0c2;
-  --series-1: #4361ee; --series-2: #f77f00; --series-3: #06a77d; --series-4: #b5179e;
+  --series-1: #4361ee; --series-2: #f77f00; --series-3: #06a77d; --series-4: #b5179e; --series-5: #8a5a00;
   --engine-1: #7209b7; --engine-2: #a67c00;
 }
 @media (prefers-color-scheme: dark) {
@@ -45,7 +45,7 @@ CSS = r"""
     --page: #10101f; --band: #1a1a2e; --surface-1: #1a1a2e; --ink: #f5f0e8; --shadow: #000000;
     --text-primary: #f5f0e8; --text-secondary: #b4adbf; --grid: #2e2e4a; --axis: #b4adbf;
     --accent: #6b83f2; --highlight: #ffd166; --good: #3ddc97; --danger: #ef476f; --road: #34344f;
-    --series-1: #6b83f2; --series-2: #e8730a; --series-3: #05a87d; --series-4: #d04fc0; --engine-1: #b56cf0; --engine-2: #b08a00;
+    --series-1: #6b83f2; --series-2: #e8730a; --series-3: #05a87d; --series-4: #d04fc0; --series-5: #946000; --engine-1: #b56cf0; --engine-2: #b08a00;
   }
 }
 :root[data-theme="dark"] .viz-root {
@@ -53,7 +53,7 @@ CSS = r"""
   --page: #10101f; --band: #1a1a2e; --surface-1: #1a1a2e; --ink: #f5f0e8; --shadow: #000000;
   --text-primary: #f5f0e8; --text-secondary: #b4adbf; --grid: #2e2e4a; --axis: #b4adbf;
   --accent: #6b83f2; --highlight: #ffd166; --good: #3ddc97; --danger: #ef476f; --road: #34344f;
-  --series-1: #6b83f2; --series-2: #e8730a; --series-3: #05a87d; --series-4: #d04fc0; --engine-1: #b56cf0; --engine-2: #b08a00;
+  --series-1: #6b83f2; --series-2: #e8730a; --series-3: #05a87d; --series-4: #d04fc0; --series-5: #946000; --engine-1: #b56cf0; --engine-2: #b08a00;
 }
 * { box-sizing: border-box; }
 body { margin: 0; }
@@ -80,7 +80,7 @@ button:focus-visible, select:focus-visible, input:focus-visible, [tabindex]:focu
 table { border-collapse: collapse; width: 100%; font-size: 13px; }
 th, td { text-align: right; padding: 6px 8px; border-bottom: 1px solid var(--grid); white-space: nowrap; font-variant-numeric: tabular-nums; }
 th:first-child, td:first-child { text-align: left; white-space: normal; }
-th { font-weight: 700; font-size: 12px; text-transform: uppercase; letter-spacing: .3px; border-bottom: 2px solid var(--ink); }
+th { font-weight: 700; font-size: 12px; text-transform: uppercase; letter-spacing: .3px; border-bottom: 2px solid var(--ink); white-space: normal; vertical-align: bottom; }
 td.best { background: var(--highlight); color: #1a1a2e; font-weight: 700; }
 .best-tag { font-weight: 700; font-size: 12px; margin-left: 4px; }
 .table-wrap { overflow-x: auto; }

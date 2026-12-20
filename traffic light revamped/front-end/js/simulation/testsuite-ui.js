@@ -20,7 +20,7 @@
   const sidebar = document.getElementById("sidebar");
   if (!sidebar) return;
 
-  const MODE_LABEL = { default: "Fixed timings", emergency: "Fixed + emergency priority", density: "Adaptive + emergency priority", nco: "FEAR-NCO" };
+  const MODE_LABEL = { default: "Fixed timings", emergency: "Fixed + emergency priority", density: "Adaptive + emergency priority", nco: "FEAR-NCO", planner: "FEAR-NCO full planner" };
   const ENGINE_LABEL = { fear: "FEAR engine", sumo: "SUMO" };
   const RESEARCH = "research"; // in the list of runs: the research results
   const PHASE_LABEL = { starting: "Starting", preparing: "Preparing the map", planning: "Planning the day's trips",
@@ -79,13 +79,13 @@
     el("button", { id: "testSuiteResearchBtn", type: "button", title: "FEAR-NCO compared with other methods on SUMO, and on your own map", onclick: () => openPanel(RESEARCH) }, "🔬 Research results"),
     el("label", { class: "sim-control-label", for: "testSuiteRunSelect", text: "View results" }),
     sideSelect,
-    el("div", { class: "ext-ctrl-hint", text: "Simulates 05:00–23:00 under fixed timings, emergency priority, adaptive signals and FEAR-NCO on the same trips, on FEAR's engine and SUMO, for one day or many, then compares them." }));
+    el("div", { class: "ext-ctrl-hint", text: "Simulates 05:00–23:00 under fixed timings, emergency priority, adaptive signals, FEAR-NCO and its full planner on the same trips, on FEAR's engine and SUMO, for one day or many, then compares them." }));
   const liveSection = document.getElementById("liveSimSection");
   (liveSection ? liveSection.nextSibling : null) ? sidebar.insertBefore(section, liveSection.nextSibling) : sidebar.appendChild(section);
   sideSelect.addEventListener("change", () => { if (sideSelect.value) openPanel(sideSelect.value); });
 
   // ---- panel ----
-  let panel = null, state = { runs: [], cities: [], active: null, view: "dashboard", engine: "fear", sumo: true, runId: null, day: null, startedId: null };
+  let panel = null, state = { runs: [], cities: [], grid: null, active: null, view: "dashboard", engine: "fear", sumo: true, runId: null, day: null, startedId: null };
   const f = {};
 
   function buildPanel() {
@@ -94,6 +94,7 @@
     f.vehicles = el("input", { type: "number", min: 1, step: 1, placeholder: "No limit" });
     f.days = el("input", { type: "number", min: 1, step: 1, value: 1 });
     f.city = el("select", {});
+    f.city.addEventListener("change", estimate);
     f.engine = el("select", {}, el("option", { value: "both", text: "Both: FEAR and SUMO" }), el("option", { value: "fear", text: "FEAR engine only" }), el("option", { value: "sumo", text: "SUMO only" }));
     f.engineHint = el("span", { class: "ts-hint" });
     f.engine.addEventListener("change", estimate);
@@ -118,12 +119,13 @@
       field("Trips per day", f.trips, "Busiest at 10:00 and 17:00, high at 14:00, low at 06:00 and 22:00, moderate in between. Empty = as many as fill the road to the limit below."),
       field("Most vehicles on the road at once", f.vehicles, "Further trips wait to leave. Empty = no limit."),
       field("Days", f.days, "Each day gets its own random seed: other people, trips and emergencies. The seeds are saved with the results."),
-      field("City", f.city),
+      field("Area to simulate", f.city, "The 5×5 grid is a made-up town of 25 junctions with lights, 200 m apart, like the one studies of emergency vehicles test on. Every signal mode runs on every area."),
       el("label", { class: "ts-field" }, el("span", { class: "ts-label", text: "Engine" }), f.engine, f.engineHint),
       el("div", { class: "ts-field" }, el("span", { class: "ts-label", text: "Speed" }), el("div", { class: "ts-row" }, f.speed, f.speedCustom)),
       field("Hours to simulate from 05:00", f.hours, "18 = the whole day, to 23:00."),
       el("fieldset", { class: "ts-field ts-modes" }, el("legend", { class: "ts-label", text: "Signal modes" }),
-        ...f.modes.map((c, i) => el("label", { class: "ts-check" }, c, el("span", { class: `ts-swatch s${i + 1}` }), MODE_LABEL[c.value]))),
+        ...f.modes.map((c, i) => el("label", { class: "ts-check" }, c, el("span", { class: `ts-swatch s${i + 1}` }), MODE_LABEL[c.value])),
+        el("span", { class: "ts-hint", text: "FEAR-NCO decides light by light. Its full planner settles the routes of all emergency vehicles and who goes first at every light together." })),
       el("details", { class: "ts-more" }, el("summary", { text: "More settings" }),
         field("Seeds", f.seeds, "To repeat certain days, give their seeds, separated by commas."),
         field("Share of morning trips that are commutes", f.commute),
@@ -144,8 +146,15 @@
     f.tabHeat = el("button", { type: "button", class: "ts-tab", onclick: () => { state.view = "heatmap"; showRun(state.runId, state.day); } }, "Heatmap");
     f.daySelect = el("select", { class: "ts-day", "aria-label": "Day to view" });
     f.daySelect.addEventListener("change", () => { state.day = +f.daySelect.value || null; if (!state.day) state.view = "dashboard"; showRun(state.runId, state.day); });
-    f.engineView = el("select", { class: "ts-engine-view", "aria-label": "Engine to view" });
-    f.engineView.addEventListener("change", () => { state.engine = f.engineView.value; if (state.engine === "compare") state.view = "dashboard"; showRun(state.runId, state.engine === "compare" ? null : state.day); });
+    f.engineTabs = {};
+    for (const [key, text] of [["compare", "Compare both"], ["fear", ENGINE_LABEL.fear], ["sumo", ENGINE_LABEL.sumo]])
+      f.engineTabs[key] = el("button", { type: "button", class: "ts-tab", onclick: () => {
+        state.engine = key;
+        if (key === "compare") state.view = "dashboard";
+        showRun(state.runId, key === "compare" ? null : state.day);
+      } }, text);
+    f.engineView = el("div", { class: "ts-tabs", role: "group", "aria-label": "Engine to view" }, ...Object.values(f.engineTabs));
+    f.oneEngine = el("span", { class: "ts-label", title: "To compare the engines, run a test with Engine set to both." });
     f.addDays = el("input", { type: "number", min: 1, step: 1, value: 1, "aria-label": "Days to add" });
     f.addBtn = el("button", { type: "button", class: "ts-btn ts-small", title: "Simulate more days with the same settings and new random seeds, and compare them with the ones already here", onclick: addDays }, "+ Add days");
     f.addBox = el("div", { class: "ts-add", hidden: true }, f.addDays, f.addBtn);
@@ -162,7 +171,7 @@
       el("div", { class: "ts-body" },
         el("div", { class: "ts-left" }, f.progress, f.cutOff, f.logCard, form),
         el("div", { class: "ts-right" },
-          el("div", { class: "ts-viewbar" }, el("span", { class: "ts-label", text: "Results" }), f.viewSelect, f.engineView, f.daySelect, f.tabs = el("div", { class: "ts-tabs" }, f.tabDash, f.tabHeat), f.newTab, f.addBox),
+          el("div", { class: "ts-viewbar" }, el("span", { class: "ts-label", text: "Results" }), f.viewSelect, f.engineView, f.oneEngine, f.daySelect, f.tabs = el("div", { class: "ts-tabs" }, f.tabDash, f.tabHeat), f.newTab, f.addBox),
           f.empty, f.frame)));
     document.getElementById("workspace").appendChild(panel);
     document.addEventListener("keydown", e => { if (e.key === "Escape" && !panel.hidden) closePanel(); });
@@ -171,7 +180,8 @@
   function estimate() {
     // 1M trips in Ghaziabad put about 12,500 vehicles on the road at the busiest time.
     const trips = +f.trips.value || 0, limit = +f.vehicles.value || Infinity, days = Math.max(1, Math.round(+f.days.value || 1));
-    const veh = Math.min(trips ? trips * 0.0125 : limit, limit);
+    const perTrip = state.grid && f.city.value === state.grid ? 0.006 : 0.0125; // (trips on the grid are short)
+    const veh = Math.min(trips ? trips * perTrip : limit, limit);
     if (!isFinite(veh)) { f.estimate.textContent = ""; return; }
     const hours = Math.min(18, Math.max(0.25, +f.hours.value || 18));
     const nModes = f.modes.filter(c => c.checked).length;
@@ -198,7 +208,8 @@
       f.city.replaceChildren(el("option", { value: "", text: "Cities not loaded" }));
       return;
     }
-    f.city.replaceChildren(el("option", { value: "all", text: "Whole map" }), ...state.cities.map(c => el("option", { value: c, text: c })));
+    f.city.replaceChildren(el("option", { value: "all", text: "Whole map" }), ...state.cities.map(c => el("option", { value: c, text: c })),
+      state.grid ? el("option", { value: state.grid, text: state.grid.replace("x", "×") }) : "");
     f.city.value = cur && [...f.city.options].some(o => o.value === cur) ? cur : (state.cities.length === 1 ? state.cities[0] : "all");
   }
 
@@ -326,7 +337,15 @@
 
   const pageUrl = (id, day, page, sumo) => `/testsuite-results/${encodeURIComponent(id)}/${sumo ? "sumo/" : ""}${day ? `day-${String(day).padStart(3, "0")}/` : ""}${page}`;
 
+  function markEngine() {
+    for (const [key, tab] of Object.entries(f.engineTabs)) {
+      tab.classList.toggle("on", key === state.engine);
+      tab.setAttribute("aria-pressed", key === state.engine);
+    }
+  }
+
   function showRun(id, day, reload) {
+    const another = (id || null) !== state.runId;
     if (id !== state.runId && !state.active) { state.startedId = null; setTimeout(updateLog); }
     state.runId = id || null;
     state.day = day || null;
@@ -335,12 +354,14 @@
     const run = state.runs.find(r => r.id === id);
     const research = id === RESEARCH, both = !!run && (run.engines || []).length > 1;
     if (!both) state.engine = "fear";
+    else if (another && !day && run.hasEngineCheck) { state.engine = "compare"; state.view = "dashboard"; } // a run of both engines opens on their comparison
     else if (state.engine === "compare" && !run.hasEngineCheck) state.engine = "fear";
     const compare = state.engine === "compare";
     f.engineView.hidden = !both;
-    f.engineView.replaceChildren(el("option", { value: "fear", text: ENGINE_LABEL.fear }), el("option", { value: "sumo", text: ENGINE_LABEL.sumo }),
-      both && run.hasEngineCheck ? el("option", { value: "compare", text: "Both compared" }) : "");
-    f.engineView.value = state.engine;
+    f.engineTabs.compare.hidden = !(both && run.hasEngineCheck);
+    f.oneEngine.hidden = !run || both;
+    f.oneEngine.textContent = run ? `${ENGINE_LABEL[(run.engines || [])[0]] || ENGINE_LABEL.fear} only` : "";
+    markEngine();
     f.tabs.hidden = !run || compare;
     f.tabDash.classList.toggle("on", state.view === "dashboard");
     f.tabHeat.classList.toggle("on", state.view === "heatmap");
@@ -383,7 +404,7 @@
     const m = /^\/testsuite-results\/([^/]+)\/(sumo\/)?(?:day-(\d+)\/)?(dashboard|heatmap)\.html$/.exec(path);
     if (!m || decodeURIComponent(m[1]) !== state.runId) return;
     state.engine = m[2] ? "sumo" : "fear"; state.day = m[3] ? +m[3] : null; state.view = m[4];
-    f.engineView.value = state.engine;
+    markEngine();
     f.daySelect.value = state.day || "";
     f.newTab.href = path;
     f.tabDash.classList.toggle("on", state.view === "dashboard");
@@ -396,7 +417,7 @@
       const wasActive = endedId || (state.active && state.active.id);
       const recovered = !!state.error || !state.loaded; // also the first time, when the panel was opened before the list arrived
       state.error = null; state.loaded = true;
-      state.runs = data.runs || []; state.cities = data.cities || []; state.active = data.active || null;
+      state.runs = data.runs || []; state.cities = data.cities || []; state.grid = data.grid || null; state.active = data.active || null;
       state.sumo = data.sumo !== false; state.research = !!data.research;
       document.getElementById("testSuiteResearchBtn").hidden = !state.research;
       if (panel) { fillCities(); fillEngines(); }
@@ -413,7 +434,7 @@
       // A run just ended: show its results, or why there are none.
       if (wasActive && !state.active && panel) {
         const ended = state.runs.find(r => r.id === wasActive);
-        if (ended && ended.hasDashboard) { state.view = "dashboard"; showRun(ended.id, null, true); }
+        if (ended && ended.hasDashboard) { state.view = "dashboard"; state.engine = "compare"; showRun(ended.id, null, true); }
         if (ended && ended.phase === "stopped" && !ended.hasDashboard) f.error.textContent = `The test run was stopped${ended.error ? ": " + ended.error : " before it had any results"}.`;
         if (ended && ended.phase === "failed") f.error.textContent = `The test run ${ended.id} failed: ${ended.error || "see its run.log"}`;
       }

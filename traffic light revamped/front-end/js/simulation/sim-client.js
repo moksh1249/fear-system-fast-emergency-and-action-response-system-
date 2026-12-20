@@ -1136,7 +1136,7 @@ function liveSimRenderInfoPanel(refresh) {
 function liveSimRenderApproachWeights(nodeId) {
   const wrap = el("div", {});
   wrap.append(el("div", { class: "section-title" }, "Auto signal weight (live)"));
-  if (!LiveSim.connected || !["density", "nco"].includes(LiveSim.lastMeta.mode)) {
+  if (!LiveSim.connected || !["density", "nco", "planner"].includes(LiveSim.lastMeta.mode)) {
     wrap.append(el("div", { class: "readonly" },
       "Only tracked while the simulation runs with adaptive signals or FEAR-NCO."));
     return wrap;
@@ -1162,7 +1162,7 @@ function liveSimRenderApproachWeights(nodeId) {
 /* ---------------- serve.py lifecycle (start/stop the subprocess) ---------------- */
 
 // What the test suite calls the signal modes.
-const LIVE_SIM_SIGNAL_MODES = { default: "Fixed timings", emergency: "Fixed + emergency priority", density: "Adaptive + emergency priority", nco: "FEAR-NCO" };
+const LIVE_SIM_SIGNAL_MODES = { default: "Fixed timings", emergency: "Fixed + emergency priority", density: "Adaptive + emergency priority", nco: "FEAR-NCO", planner: "FEAR-NCO full planner" };
 const LIVE_SIM_SETTINGS_KEY = "fearSimulationSettings"; // the inputs, kept in this browser
 
 // Reads how the engine is doing, and again every few seconds: it can be
