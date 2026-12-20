@@ -30,9 +30,9 @@
     "semantic_hash": ""
   },
   "traffic light revamped/serve.py": {
-    "mtime": 1797705018.9560723,
-    "seen": 1797705654.500988,
-    "ast_hash": "f804578ab51d03a2134509610d9fd26c",
+    "mtime": 1797764515.6178262,
+    "seen": 1797764574.7485762,
+    "ast_hash": "0ddf6b017b8672ed8ea1f2412799b113",
     "semantic_hash": ""
   },
   ".claude/CLAUDE.md": {
@@ -60,9 +60,9 @@
     "semantic_hash": ""
   },
   "traffic light revamped/front-end/simulation.html": {
-    "mtime": 1797705017.7615478,
-    "seen": 1797705654.5024674,
-    "ast_hash": "0af2cee0b81092b5149e26a61af428c3",
+    "mtime": 1797764517.4377925,
+    "seen": 1797764574.755281,
+    "ast_hash": "3c15077707c9bd63d465e2086810be43",
     "semantic_hash": ""
   },
   "apps/fear_core/analysis_options.yaml": {
@@ -335,16 +335,10 @@
     "ast_hash": "5a542ef43e3a276ad6bf9884972611d7",
     "semantic_hash": ""
   },
-  "apps/DEMO_CREDENTIALS.md": {
-    "mtime": 1795203083.0602915,
-    "seen": 1795205897.3077455,
-    "ast_hash": "61328386a5f276c5cd2aa1d6fe0e737d",
-    "semantic_hash": ""
-  },
   "apps/README.md": {
-    "mtime": 1797705017.8404188,
-    "seen": 1797705654.5015244,
-    "ast_hash": "b1ce874c2a2bf23c0f792ebe383df52a",
+    "mtime": 1797723782.8239906,
+    "seen": 1797763663.735615,
+    "ast_hash": "f94a7607a344d32899e8feab1644c82f",
     "semantic_hash": ""
   },
   "apps/fear_core/CHANGELOG.md": {
@@ -516,9 +510,9 @@
     "semantic_hash": ""
   },
   "README.md": {
-    "mtime": 1797705022.5813231,
-    "seen": 1797705654.5013607,
-    "ast_hash": "07576e254610fb163f241dd0545f8747",
+    "mtime": 1797764515.468527,
+    "seen": 1797764574.7513285,
+    "ast_hash": "6def50ce021d50552362e583aa17e0e9",
     "semantic_hash": ""
   },
   "requirements.txt": {
@@ -546,21 +540,21 @@
     "semantic_hash": ""
   },
   ".claude/launch.json": {
-    "mtime": 1797705235.223545,
-    "seen": 1797705654.486939,
+    "mtime": 1797763952.3261137,
+    "seen": 1797764574.7074666,
     "ast_hash": "183b33fa319ae292f4d9a3fb9d28dc5f",
     "semantic_hash": ""
   },
   "traffic light revamped/testsuite/run_suite.py": {
-    "mtime": 1797705022.428141,
-    "seen": 1797705654.5010026,
-    "ast_hash": "327e4f16e871907b62198a19c3a213f7",
+    "mtime": 1797764519.346759,
+    "seen": 1797764574.7504053,
+    "ast_hash": "30a6d4ed59c1bc9ce3cfc25483e370a8",
     "semantic_hash": ""
   },
   "traffic light revamped/testsuite/README.md": {
-    "mtime": 1797705022.3551362,
-    "seen": 1797705654.502471,
-    "ast_hash": "023ee5e2daa9fad0ce07425b97cc6f13",
+    "mtime": 1797764519.2286408,
+    "seen": 1797764574.7555265,
+    "ast_hash": "f994a799bcca8f57be99b030ba5c21c8",
     "semantic_hash": ""
   },
   "traffic light revamped/front-end/tests/area-geometry.test.js": {
@@ -636,9 +630,9 @@
     "semantic_hash": ""
   },
   "traffic light revamped/backend/engine/routes/ch_graph.hpp": {
-    "mtime": 1797705019.002252,
-    "seen": 1797705654.500424,
-    "ast_hash": "e2d9ad6995065d03f483a3553adf81b5",
+    "mtime": 1797716898.720211,
+    "seen": 1797763663.7208645,
+    "ast_hash": "1470ddef93de16e89e6daabe8b83b648",
     "semantic_hash": ""
   },
   "traffic light revamped/backend/engine/routes/ch_preprocess.cpp": {
@@ -654,50 +648,50 @@
     "semantic_hash": ""
   },
   "traffic light revamped/backend/engine/traffic/day_report.hpp": {
-    "mtime": 1797703050.0631225,
-    "seen": 1797705654.5004308,
-    "ast_hash": "3236df9c87538984acee96ea110a7104",
+    "mtime": 1797718289.9263165,
+    "seen": 1797763663.7211807,
+    "ast_hash": "bbae00372cd9d9ecae0bc0661d2df559",
     "semantic_hash": ""
   },
   "traffic light revamped/backend/engine/traffic/nco.hpp": {
-    "mtime": 1797703281.8324504,
-    "seen": 1797705654.5004332,
-    "ast_hash": "c76667f675f0935227907c3d4e5e5e01",
+    "mtime": 1797764516.3520775,
+    "seen": 1797764574.7274747,
+    "ast_hash": "7781534a593ca2b7e164ac16c1a01634",
     "semantic_hash": ""
   },
   "traffic light revamped/backend/engine/traffic/redlights.hpp": {
-    "mtime": 1797705019.2174692,
-    "seen": 1797705654.500435,
-    "ast_hash": "4dc06ac8c645bbb22edf03ffe2f534af",
+    "mtime": 1797764516.5297818,
+    "seen": 1797764574.7274883,
+    "ast_hash": "51b13636b365689148dc25b36b9698c5",
     "semantic_hash": ""
   },
   "traffic light revamped/backend/engine/traffic/road_graph.hpp": {
-    "mtime": 1797705019.2997606,
-    "seen": 1797705654.500437,
-    "ast_hash": "c766fedc0039b717b20c6f859d72d0c6",
+    "mtime": 1797720306.6345122,
+    "seen": 1797763663.7211986,
+    "ast_hash": "1ce43258e66a36864c7665e4bcb28f87",
     "semantic_hash": ""
   },
   "traffic light revamped/backend/engine/traffic/sim_engine.cpp": {
-    "mtime": 1797705357.306203,
-    "seen": 1797705654.5004394,
-    "ast_hash": "c3051fd607a421ea8f40ac07f142cbdd",
+    "mtime": 1797764516.6609106,
+    "seen": 1797764574.7278059,
+    "ast_hash": "633a67ed1d0f167a92d0c9801e7082f6",
     "semantic_hash": ""
   },
   "traffic light revamped/backend/engine/traffic/traffic_model.hpp": {
-    "mtime": 1797705348.104808,
-    "seen": 1797705654.5004416,
-    "ast_hash": "03f127a897723861353a8604582c71f6",
+    "mtime": 1797717455.164336,
+    "seen": 1797763663.7212029,
+    "ast_hash": "fb9311d77ac53ad9da7a8ebdf4f84329",
     "semantic_hash": ""
   },
   "traffic light revamped/backend/engine/traffic/vehicles.hpp": {
-    "mtime": 1797705348.104808,
-    "seen": 1797705654.5004435,
-    "ast_hash": "8dd824b4ab317eba9048f027ed0a5bb4",
+    "mtime": 1797764516.7780027,
+    "seen": 1797764574.7280886,
+    "ast_hash": "b3456f26a4635b5daba60d8ca52071b9",
     "semantic_hash": ""
   },
   "traffic light revamped/backend/engine/traffic/worker_pool.hpp": {
-    "mtime": 1797698529.0746589,
-    "seen": 1797705654.5004456,
+    "mtime": 1797717436.6560888,
+    "seen": 1797763663.721208,
     "ast_hash": "30884965ca713be627783f768141efbf",
     "semantic_hash": ""
   },
@@ -810,8 +804,8 @@
     "semantic_hash": ""
   },
   "traffic light revamped/backend/fear_backend/data/public_link.json": {
-    "mtime": 1797699555.9497356,
-    "seen": 1797705654.500662,
+    "mtime": 1797763606.5787225,
+    "seen": 1797763663.7249951,
     "ast_hash": "3bf0bdf38dbd501b32b1b200912deae2",
     "semantic_hash": ""
   },
@@ -984,15 +978,15 @@
     "semantic_hash": ""
   },
   "traffic light revamped/backend/tools/maps/map_import.py": {
-    "mtime": 1797705017.6434546,
-    "seen": 1797705654.5007293,
-    "ast_hash": "49bf9f893eae23f08debf5e595b2cf9f",
+    "mtime": 1797719548.8901849,
+    "seen": 1797763663.7323427,
+    "ast_hash": "c17bd6df5ba9b535c3437f49eeb53685",
     "semantic_hash": ""
   },
   "traffic light revamped/backend/tools/maps/osm_to_json.py": {
-    "mtime": 1797705021.0075355,
-    "seen": 1797705654.5007317,
-    "ast_hash": "5deb09835fd38c91208b4a58f4958911",
+    "mtime": 1797719329.4096856,
+    "seen": 1797763663.7323503,
+    "ast_hash": "2195cbabcc9bae4797b41c1290573d31",
     "semantic_hash": ""
   },
   "traffic light revamped/backend/tools/maps/signal_rules.py": {
@@ -1014,9 +1008,9 @@
     "semantic_hash": ""
   },
   "traffic light revamped/backend/tools/traffic/generate_vehicles.py": {
-    "mtime": 1797705021.1461525,
-    "seen": 1797705654.5007403,
-    "ast_hash": "d4a9e5f3f9ab15fc3cb390a8bd233bc7",
+    "mtime": 1797722711.788088,
+    "seen": 1797763663.732812,
+    "ast_hash": "1d85a391fe31c934db9a5b2d08d5400c",
     "semantic_hash": ""
   },
   "traffic light revamped/backend/tools/traffic/signal_control.py": {
@@ -1062,15 +1056,15 @@
     "semantic_hash": ""
   },
   "traffic light revamped/front-end/js/core/map-core.js": {
-    "mtime": 1797705021.7316935,
-    "seen": 1797705654.500764,
-    "ast_hash": "60a65a641424f869317ce6cc79026bb4",
+    "mtime": 1797723152.1376095,
+    "seen": 1797763663.7340462,
+    "ast_hash": "c20375e481c498681ae01231d2acb9a4",
     "semantic_hash": ""
   },
   "traffic light revamped/front-end/js/core/redlight.js": {
-    "mtime": 1797705021.8180077,
-    "seen": 1797705654.5007663,
-    "ast_hash": "5b5671eb9fd5f4da15f67a0a6edad7ee",
+    "mtime": 1797723152.1396143,
+    "seen": 1797763663.7340493,
+    "ast_hash": "59733fcd4bde598a3cee2df8577999da",
     "semantic_hash": ""
   },
   "traffic light revamped/front-end/js/core/settings.js": {
@@ -1098,9 +1092,9 @@
     "semantic_hash": ""
   },
   "traffic light revamped/front-end/js/simulation/fear-command.js": {
-    "mtime": 1795343118.4800553,
-    "seen": 1797705654.5007765,
-    "ast_hash": "7cb499e75d7bb7198cf4f0f3223417ff",
+    "mtime": 1797723474.5388017,
+    "seen": 1797763663.7346385,
+    "ast_hash": "3d7894150a312c87368e9a2f8d53d822",
     "semantic_hash": ""
   },
   "traffic light revamped/front-end/js/simulation/mobile.js": {
@@ -1110,51 +1104,51 @@
     "semantic_hash": ""
   },
   "traffic light revamped/front-end/js/simulation/sim-client.js": {
-    "mtime": 1797705022.2539332,
-    "seen": 1797705654.5007808,
-    "ast_hash": "1d4e59441d3cfa999aae7e8de1d60486",
+    "mtime": 1797764518.697996,
+    "seen": 1797764574.7476623,
+    "ast_hash": "ee9ca286fc8acbe4d8b3f33b691955ba",
     "semantic_hash": ""
   },
   "traffic light revamped/front-end/js/simulation/simulation.js": {
-    "mtime": 1797705022.2817817,
-    "seen": 1797705654.5007825,
-    "ast_hash": "a0a7cfae25ff3faf6d59a663788d7fae",
+    "mtime": 1797723152.1406069,
+    "seen": 1797763663.734821,
+    "ast_hash": "33d742844348aa024a5323b6fc5d8448",
     "semantic_hash": ""
   },
   "traffic light revamped/front-end/js/simulation/testsuite-ui.js": {
-    "mtime": 1797699823.4518054,
-    "seen": 1797705654.5007846,
-    "ast_hash": "102268c377b297b24e2b61bb9d2154a3",
+    "mtime": 1797764518.8752522,
+    "seen": 1797764574.747885,
+    "ast_hash": "0d55492a2e9d26e66208645f3dc17c23",
     "semantic_hash": ""
   },
   "traffic light revamped/testsuite/reports/analyze.py": {
-    "mtime": 1797705022.452782,
-    "seen": 1797705654.5009906,
-    "ast_hash": "c3d92dbc71ba7944aeb648819c9cdb7a",
+    "mtime": 1797764519.4069026,
+    "seen": 1797764574.7485833,
+    "ast_hash": "f8f9085704f203671a31a155c056e41f",
     "semantic_hash": ""
   },
   "traffic light revamped/testsuite/reports/dashboard.py": {
-    "mtime": 1797705022.4869235,
-    "seen": 1797705654.5009933,
-    "ast_hash": "57e58c9547309ab63e0be0b6187b2b27",
+    "mtime": 1797764519.4649718,
+    "seen": 1797764574.748586,
+    "ast_hash": "7c3dda446e177f9a8c485e02cf67631c",
     "semantic_hash": ""
   },
   "traffic light revamped/testsuite/reports/days.py": {
-    "mtime": 1797705022.5055053,
-    "seen": 1797705654.5009952,
-    "ast_hash": "d748a394a931d5635cadcd92d46204aa",
+    "mtime": 1797764519.5355587,
+    "seen": 1797764574.7485888,
+    "ast_hash": "c37523319a2f93904c0bd4a03153715b",
     "semantic_hash": ""
   },
   "traffic light revamped/testsuite/reports/heatmap.py": {
-    "mtime": 1797705022.5375924,
-    "seen": 1797705654.5009973,
-    "ast_hash": "beaac1a89ea155f48063614866e64393",
+    "mtime": 1797764519.648662,
+    "seen": 1797764574.7485938,
+    "ast_hash": "16aad6754f0e67e5b5ecc0e3353ffe41",
     "semantic_hash": ""
   },
   "traffic light revamped/testsuite/reports/page_style.py": {
-    "mtime": 1797705022.545739,
-    "seen": 1797705654.5009995,
-    "ast_hash": "d7f7e5048cd7851f88da5b9fd4262d8b",
+    "mtime": 1797764519.7222524,
+    "seen": 1797764574.7485964,
+    "ast_hash": "4b0ee794d20d7ce0809a5064bd25bd42",
     "semantic_hash": ""
   },
   "research/fear_nco/METHOD.md": {
@@ -1185,6 +1179,204 @@
     "mtime": 1797705021.2503726,
     "seen": 1797705654.5024576,
     "ast_hash": "b45fd996dfc1ecafa2781389bf60ac6c",
+    "semantic_hash": ""
+  },
+  "traffic light revamped/backend/engine/traffic/live_hierarchy.hpp": {
+    "mtime": 1797716677.2187119,
+    "seen": 1797763663.721184,
+    "ast_hash": "5b9001c3c05355d7a83af29fd3020fe3",
+    "semantic_hash": ""
+  },
+  "traffic light revamped/backend/engine/traffic/live_routes.hpp": {
+    "mtime": 1797764516.221396,
+    "seen": 1797764574.7271214,
+    "ast_hash": "15d042276201be4d37ca10cb0c996ffe",
+    "semantic_hash": ""
+  },
+  "traffic light revamped/backend/engine/traffic/live_view.hpp": {
+    "mtime": 1797718263.262897,
+    "seen": 1797763663.72119,
+    "ast_hash": "a5255b810b9eddda13034fdcf0f37f12",
+    "semantic_hash": ""
+  },
+  "traffic light revamped/backend/tools/maps/map_stitch.py": {
+    "mtime": 1797720362.2355368,
+    "seen": 1797763663.7323468,
+    "ast_hash": "160d2295d216aa4294bb55352c7d002e",
+    "semantic_hash": ""
+  },
+  "traffic light revamped/front-end/js/simulation/testsuite-live.js": {
+    "mtime": 1797764518.8156123,
+    "seen": 1797764574.747882,
+    "ast_hash": "fe8e5404fa85131d31195aa3939a2612",
+    "semantic_hash": ""
+  },
+  "traffic light revamped/front-end/js/simulation/vehicle-art.js": {
+    "mtime": 1797723474.6998389,
+    "seen": 1797763663.7348301,
+    "ast_hash": "17f3ef52d2eac6707dada2adc12de56f",
+    "semantic_hash": ""
+  },
+  "traffic light revamped/testsuite/reports/engines.py": {
+    "mtime": 1797764519.5966215,
+    "seen": 1797764574.748592,
+    "ast_hash": "c9e731dca90d80a7b0e9e992482c8760",
+    "semantic_hash": ""
+  },
+  "traffic light revamped/testsuite/reports/partial.py": {
+    "mtime": 1797718528.209609,
+    "seen": 1797763663.7352197,
+    "ast_hash": "22fae1eae894e9eccb2707392ddaf17b",
+    "semantic_hash": ""
+  },
+  "traffic light revamped/testsuite/reports/significance.py": {
+    "mtime": 1797764519.835051,
+    "seen": 1797764574.7489161,
+    "ast_hash": "958c6fc5c484b91437e80c556efc3c73",
+    "semantic_hash": ""
+  },
+  "traffic light revamped/testsuite/research/build_page.py": {
+    "mtime": 1797708788.5636182,
+    "seen": 1797763663.7352257,
+    "ast_hash": "f6eb8707498aac513e0dfa1d80e836b2",
+    "semantic_hash": ""
+  },
+  "traffic light revamped/testsuite/research/fear_nco/dev.py": {
+    "mtime": 1797709345.6958942,
+    "seen": 1797763663.735228,
+    "ast_hash": "ba4e2afafb36803b6dd46bf3e9474973",
+    "semantic_hash": ""
+  },
+  "traffic light revamped/testsuite/research/fear_nco/ghaziabad.py": {
+    "mtime": 1797764520.3562622,
+    "seen": 1797764574.7491508,
+    "ast_hash": "eda83b103ebeccdb293cb457bfb76829",
+    "semantic_hash": ""
+  },
+  "traffic light revamped/testsuite/research/fear_nco/grid.py": {
+    "mtime": 1797709345.7285204,
+    "seen": 1797763663.735232,
+    "ast_hash": "da63df0f4c7625815b368075a91085a6",
+    "semantic_hash": ""
+  },
+  "traffic light revamped/testsuite/research/fear_nco/planner.py": {
+    "mtime": 1797764520.5236042,
+    "seen": 1797764574.7492445,
+    "ast_hash": "8ef3c25e230e403ef2a79c535f7145f5",
+    "semantic_hash": ""
+  },
+  "traffic light revamped/testsuite/research/fear_nco/run.py": {
+    "mtime": 1797709345.750037,
+    "seen": 1797763663.7352366,
+    "ast_hash": "422fb0b9e3b11def66206e4b885a9954",
+    "semantic_hash": ""
+  },
+  "traffic light revamped/testsuite/research/fear_nco/standby.py": {
+    "mtime": 1797709346.5541213,
+    "seen": 1797763663.735239,
+    "ast_hash": "a94e59c2ff3ab13d8beb7ccbd5d2d566",
+    "semantic_hash": ""
+  },
+  "traffic light revamped/testsuite/research/fear_nco/study.py": {
+    "mtime": 1797709345.7807884,
+    "seen": 1797763663.735241,
+    "ast_hash": "0ac81a27034221b9f610e3f758b586ce",
+    "semantic_hash": ""
+  },
+  "traffic light revamped/testsuite/research/fear_nco/test_planner.py": {
+    "mtime": 1797709345.8009236,
+    "seen": 1797763663.735243,
+    "ast_hash": "7ca62bd6328f5b4cb77c085b1d3c9674",
+    "semantic_hash": ""
+  },
+  "traffic light revamped/testsuite/research/findings.json": {
+    "mtime": 1797709462.620235,
+    "seen": 1797763663.735246,
+    "ast_hash": "995aee48e0517bc75dc84dbdfee1ba7f",
+    "semantic_hash": ""
+  },
+  "traffic light revamped/testsuite/research/summary.json": {
+    "mtime": 1797709471.9430456,
+    "seen": 1797763663.7352479,
+    "ast_hash": "292b65bdf3931b711e7774cbd87a1ff8",
+    "semantic_hash": ""
+  },
+  "traffic light revamped/testsuite/sumo/sumo_home.py": {
+    "mtime": 1797708539.4100797,
+    "seen": 1797763663.735254,
+    "ast_hash": "9e3e14eeb120efb448bd388a7711e18a",
+    "semantic_hash": ""
+  },
+  "traffic light revamped/testsuite/sumo/sumo_net.py": {
+    "mtime": 1797708539.4090712,
+    "seen": 1797763663.7352574,
+    "ast_hash": "28464db3397ecc550dc818704f746215",
+    "semantic_hash": ""
+  },
+  "traffic light revamped/testsuite/sumo/sumo_run.py": {
+    "mtime": 1797764521.0597138,
+    "seen": 1797764574.7508562,
+    "ast_hash": "d9118b726673d61d2e8e9b4c00b2d891",
+    "semantic_hash": ""
+  },
+  "traffic light revamped/front-end/testsuite-live.html": {
+    "mtime": 1797723387.409724,
+    "seen": 1797763663.7375355,
+    "ast_hash": "373589278fbbbafe56529371ce7d3231",
+    "semantic_hash": ""
+  },
+  "traffic light revamped/testsuite/research/fear_nco/METHOD.md": {
+    "mtime": 1797709346.5541213,
+    "seen": 1797763663.7375422,
+    "ast_hash": "26cdd45dcc7723ea8dac2da137a7a21f",
+    "semantic_hash": ""
+  },
+  "traffic light revamped/testsuite/research/fear_nco/README.md": {
+    "mtime": 1797764520.5801635,
+    "seen": 1797764574.7557478,
+    "ast_hash": "2aca58ecf6c9b0e62db128843b210dab",
+    "semantic_hash": ""
+  },
+  "traffic light revamped/testsuite/research/index.html": {
+    "mtime": 1797709471.9396503,
+    "seen": 1797763663.7375484,
+    "ast_hash": "e83e1b22a3f4663dcf95850874ea0827",
+    "semantic_hash": ""
+  },
+  "traffic light revamped/backend/engine/traffic/planner.hpp": {
+    "mtime": 1797764516.4096935,
+    "seen": 1797764574.7274802,
+    "ast_hash": "953454335eb927e0397e16c6fe96f0c5",
+    "semantic_hash": ""
+  },
+  "traffic light revamped/backend/engine/traffic/planner_mode.hpp": {
+    "mtime": 1797764516.4691079,
+    "seen": 1797764574.7274845,
+    "ast_hash": "398b31002f04e3db607dee696c5107f6",
+    "semantic_hash": ""
+  },
+  "traffic light revamped/testsuite/grid_map.py": {
+    "mtime": 1797764519.1730773,
+    "seen": 1797764574.74858,
+    "ast_hash": "d2a9eea597c84fd587a1a446f3052f56",
+    "semantic_hash": ""
+  },
+  "traffic light revamped/testsuite/research/fear_nco/compare_cpp.cpp": {
+    "mtime": 1797764520.1863043,
+    "seen": 1797764574.7490475,
+    "ast_hash": "ddf25fcc32e370c2a20f842ac6af0ba6",
+    "semantic_hash": ""
+  },
+  "traffic light revamped/testsuite/research/fear_nco/compare_cpp.py": {
+    "mtime": 1797764520.2450888,
+    "seen": 1797764574.7490497,
+    "ast_hash": "635481415d71e5323519b9bbea6cfaad",
+    "semantic_hash": ""
+  },
+  "traffic light revamped/testsuite/sumo/city_planner.py": {
+    "mtime": 1797764520.8884797,
+    "seen": 1797764574.750409,
+    "ast_hash": "e71d854af86c66381873ef7c5d1d3a8a",
     "semantic_hash": ""
   }
 }
